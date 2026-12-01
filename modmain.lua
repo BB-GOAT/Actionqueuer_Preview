@@ -2044,6 +2044,8 @@ allowed_actions = {
 		exit_loop_fn = function(act)
 			if act.target and act.target.prefab and allowed_actions.RUMMAGE.meatrack_list[act.target.prefab] then
 				ActionQueuer:TakeRackItems(act.target)
+				--首轮瞬收后等原版回填盐，再前往下一架；取消排队会清理等待。
+				while ActionQueuer._rack_salt_cleanup do Sleep(FRAMES) end
 			end
 		end,
 	},
@@ -3980,8 +3982,10 @@ function ActionQueuer:TakeRackItems(target)
 	local container = target and target:IsValid() and target.replica.container
 	local inventory = self.inst.replica.inventory
 	if not container or not container:IsOpenedBy(self.inst) then return end
+	if self._rack_salt_cleanup then self._rack_salt_cleanup() end
 	local master_inventory = self.inst.components.inventory
-	local spaces = {}
+	--同一队列共用预留，避免下一架或补盐读到尚未同步的空格。
+	local spaces = self.action_thread and self._rack_item_spaces or {}
 	local function addspaces(destination, specialized)
 		if not destination or destination == container then return end
 		for slot = 1, destination:GetNumSlots() do
@@ -3991,13 +3995,15 @@ function ActionQueuer:TakeRackItems(target)
 				specialized = specialized }
 		end
 	end
-	if not master_inventory then
+	if not master_inventory and not (self.action_thread and self._rack_item_spaces) then
+		spaces = {}
 		addspaces(inventory)
 		addspaces(inventory:GetOverflowContainer())
 		for _, item in pairs(inventory:GetItems()) do
 			local specialized = item.replica.container
 			if specialized and specialized:IsOpenedBy(self.inst) then addspaces(specialized, true) end
 		end
+		if self.action_thread then self._rack_item_spaces = spaces end
 	end
 	local function reserve(item, count)
 		local pending = {}
@@ -4008,7 +4014,8 @@ function ActionQueuer:TakeRackItems(target)
 				local destination = space.destination
 				if (not space.specialized or destination:ShouldPrioritizeContainer(item))
 					and destination:CanTakeItemInSlot(item, space.slot) then
-					local stackable = space.item and space.item.replica.stackable
+					--被合并移除的物品仍占预留容量，但不能再访问它的网络组件。
+					local stackable = space.item and space.item:IsValid() and space.item.replica.stackable
 					local room = 0
 					if pass == 1 and stackable and destination:AcceptsStacks() and stackable:CanStackWith(item) then
 						room = math.max(0, stackable:MaxSize() - space.count)
@@ -4036,6 +4043,62 @@ function ActionQueuer:TakeRackItems(target)
 		end
 		return count - remaining
 	end
+	local function take(slot, count, accepted)
+		if accepted <= 0 then return end
+		if master_inventory then
+			--主机立即更新库存，可逐槽直接检查；没有逐槽等待。
+			if accepted >= count then
+				container:MoveItemFromAllOfSlot(slot, self.inst)
+			else
+				container:MoveItemFromCountOfSlot(slot, self.inst, accepted)
+			end
+		elseif accepted >= count then
+			SendRPCToServer(RPC.MoveItemFromAllOfSlot, slot, target)
+		else
+			SendRPCToServer(RPC.MoveItemFromCountOfSlot, slot, target, nil, accepted)
+		end
+	end
+	local pending, ready = {}, {}
+	local function watchsalt(slot)
+		pending[slot] = true
+		if self._rack_salt_cleanup then return end
+		local task, cleanup
+		local deadline = GetTime() + 3
+		local function onitemget(_, data)
+			if data and pending[data.slot] and data.item and data.item.prefab == "saltrock" then
+				ready[data.slot] = data.item
+			end
+		end
+		cleanup = function()
+			if task then task:Cancel(); task = nil end
+			target:RemoveEventCallback("itemget", onitemget)
+			target:RemoveEventCallback("onremove", cleanup)
+			self.inst:RemoveEventCallback("onremove", cleanup)
+			if self._rack_salt_cleanup == cleanup then self._rack_salt_cleanup = nil end
+		end
+		self._rack_salt_cleanup = cleanup
+		target:ListenForEvent("itemget", onitemget)
+		target:ListenForEvent("onremove", cleanup)
+		self.inst:ListenForEvent("onremove", cleanup)
+		task = self.inst:DoPeriodicTask(FRAMES, function()
+			if not target:IsValid() or not container:IsOpenedBy(self.inst) or GetTime() >= deadline then
+				cleanup()
+				return
+			end
+			for salt_slot, salt in pairs(ready) do
+				--itemget 比客户端槽位预览刷新早；确认是该盐后只补收一次。
+				if salt:IsValid() and container:GetItemInSlot(salt_slot) == salt then
+					pending[salt_slot], ready[salt_slot] = nil, nil
+					if not salt.replica.inventoryitem:IsLockedInSlot() then
+						local count = salt.replica.stackable and salt.replica.stackable:StackSize() or 1
+						local accepted = master_inventory and master_inventory:CanAcceptCount(salt, count) or reserve(salt, count)
+						take(salt_slot, count, accepted)
+					end
+				end
+			end
+			if not next(pending) then cleanup() end
+		end)
+	end
 	for slot = 1, container:GetNumSlots() do
 		local item = container:GetItemInSlot(slot)
 		if item and item.replica.inventoryitem and not item.replica.inventoryitem:IsLockedInSlot() then
@@ -4043,18 +4106,13 @@ function ActionQueuer:TakeRackItems(target)
 			local count = stackable and (stackable:IsOverStacked() and stackable:OriginalMaxSize() or stackable:StackSize()) or 1
 			local accepted = master_inventory and master_inventory:CanAcceptCount(item, count) or reserve(item, count)
 			if accepted > 0 then
-				if master_inventory then
-					--主机立即更新库存，可逐槽直接检查；没有逐槽等待。
-					if accepted >= count then
-						container:MoveItemFromAllOfSlot(slot, self.inst)
-					else
-						container:MoveItemFromCountOfSlot(slot, self.inst, accepted)
-					end
-				elseif accepted >= count then
-					SendRPCToServer(RPC.MoveItemFromAllOfSlot, slot, target)
-				else
-					SendRPCToServer(RPC.MoveItemFromCountOfSlot, slot, target, nil, accepted)
+				local salticon = item.components and item.components.driedsalticon
+				if target.prefab == "meatrack_hermit_multi" and salticon and salticon.showicon:value()
+					and accepted >= (stackable and stackable:StackSize() or 1) then
+					--必须在发包前监听，主机取物也可能同步触发事件。
+					watchsalt(slot)
 				end
+				take(slot, count, accepted)
 			end
 		end
 	end
@@ -4796,6 +4854,8 @@ function ActionQueuer:ClearSelectionThread()
 end
 
 function ActionQueuer:ClearActionThread(notclosemovement)
+	if self._rack_salt_cleanup then self._rack_salt_cleanup() end
+	self._rack_item_spaces = nil
 	if self.action_thread then
 		KillThreadsWithID(self.action_thread.id)
 		self.action_thread:SetList(nil)
