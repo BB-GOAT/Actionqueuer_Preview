@@ -3975,24 +3975,87 @@ function ActionQueuer:MakeTool(toolfn, oldhandtool, hasclickequip)
 	return maketool
 end
 
---逐槽使用原版容量预测，满包时不触发晾架物品移出再回填。
+--打开晾架后同帧收取整批物品；预留容量，避免满包时移出再回填导致贴图消失。
 function ActionQueuer:TakeRackItems(target)
-	local container = target and target.replica.container
+	local container = target and target:IsValid() and target.replica.container
 	local inventory = self.inst.replica.inventory
 	if not container or not container:IsOpenedBy(self.inst) then return end
-	for slot = 1, container:GetNumSlots() do
-		local deadline = GetTime() + 2
-		--上一槽的预测尚未确认时继续发送会被原版丢弃。
-		while (container.classified and container.classified.IsBusy and container.classified:IsBusy())
-			or (inventory.classified and inventory.classified.IsBusy and inventory.classified:IsBusy()) do
-			if not target:IsValid() or not container:IsOpenedBy(self.inst) or GetTime() >= deadline then return end
-			Sleep(FRAMES)
+	local master_inventory = self.inst.components.inventory
+	local spaces = {}
+	local function addspaces(destination, specialized)
+		if not destination or destination == container then return end
+		for slot = 1, destination:GetNumSlots() do
+			local item = destination:GetItemInSlot(slot)
+			spaces[#spaces + 1] = { destination = destination, slot = slot, item = item,
+				count = item and item.replica.stackable and item.replica.stackable:StackSize() or (item and 1 or 0),
+				specialized = specialized }
 		end
-		if not target:IsValid() or not container:IsOpenedBy(self.inst) then return end
+	end
+	if not master_inventory then
+		addspaces(inventory)
+		addspaces(inventory:GetOverflowContainer())
+		for _, item in pairs(inventory:GetItems()) do
+			local specialized = item.replica.container
+			if specialized and specialized:IsOpenedBy(self.inst) then addspaces(specialized, true) end
+		end
+	end
+	local function reserve(item, count)
+		local pending = {}
+		local remaining = count
+		--先合并已有堆叠，再占空格；本批后续物品会看到已预留的数量。
+		for pass = 1, 2 do
+			for _, space in ipairs(spaces) do
+				local destination = space.destination
+				if (not space.specialized or destination:ShouldPrioritizeContainer(item))
+					and destination:CanTakeItemInSlot(item, space.slot) then
+					local stackable = space.item and space.item.replica.stackable
+					local room = 0
+					if pass == 1 and stackable and destination:AcceptsStacks() and stackable:CanStackWith(item) then
+						room = math.max(0, stackable:MaxSize() - space.count)
+					elseif pass == 2 and not space.item then
+						room = destination:AcceptsStacks() and item.replica.stackable and item.replica.stackable:MaxSize() or 1
+					end
+					local amount = math.min(remaining, room)
+					if amount > 0 then
+						pending[#pending + 1] = { space = space, amount = amount }
+						remaining = remaining - amount
+						if remaining == 0 then
+							for _, allocation in ipairs(pending) do
+								allocation.space.item = allocation.space.item or item
+								allocation.space.count = allocation.space.count + allocation.amount
+							end
+							return count
+						end
+					end
+				end
+			end
+		end
+		for _, allocation in ipairs(pending) do
+			allocation.space.item = allocation.space.item or item
+			allocation.space.count = allocation.space.count + allocation.amount
+		end
+		return count - remaining
+	end
+	for slot = 1, container:GetNumSlots() do
 		local item = container:GetItemInSlot(slot)
-		local master_inventory = self.inst.components.inventory
-		if item and (not master_inventory or master_inventory:CanAcceptCount(item) > 0) then
-			container:MoveItemFromAllOfSlot(slot, self.inst)
+		if item and item.replica.inventoryitem and not item.replica.inventoryitem:IsLockedInSlot() then
+			local stackable = item.replica.stackable
+			local count = stackable and (stackable:IsOverStacked() and stackable:OriginalMaxSize() or stackable:StackSize()) or 1
+			local accepted = master_inventory and master_inventory:CanAcceptCount(item, count) or reserve(item, count)
+			if accepted > 0 then
+				if master_inventory then
+					--主机立即更新库存，可逐槽直接检查；没有逐槽等待。
+					if accepted >= count then
+						container:MoveItemFromAllOfSlot(slot, self.inst)
+					else
+						container:MoveItemFromCountOfSlot(slot, self.inst, accepted)
+					end
+				elseif accepted >= count then
+					SendRPCToServer(RPC.MoveItemFromAllOfSlot, slot, target)
+				else
+					SendRPCToServer(RPC.MoveItemFromCountOfSlot, slot, target, nil, accepted)
+				end
+			end
 		end
 	end
 end
