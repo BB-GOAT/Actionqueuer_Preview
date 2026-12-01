@@ -113,13 +113,18 @@ local function GetOption(name, default)
 end
 
 -- 不预览的物品
-local Blacklist = {
+local Black_List = {
     abigail_flower = true, -- 阿巴盖尔之花（会炸）
     butterfly = true, -- 蝴蝶：无法预测-预测不准确 因为花朵有大有小
     minisign_item = true,  -- 小木牌：上级行为学Mod会乱放
     fertilizer = true, -- 便便桶 -- 萌萌的新的版本只会怼着一个地方施肥
     soil_amender_fermented = true, -- 超级催长剂 -- 萌萌的新的版本只会怼着一个地方施肥
     farm_plow_item = true, -- 耕地机 -- 萌萌的新的版本不能排队放置 -- ToDo: 我的预判也不大准确 横着放会少预判一个？ 20250702
+}
+
+-- 不执行几何布局对齐的物品
+local Black_Snap_List = {
+    bullkelp_root = true, -- 公牛海带茎
 }
 
 local FindDeployHintItem -- 查找背包相同物品函数
@@ -146,7 +151,7 @@ local function GetSpec(queuer, item)
     end
 
     local source = FindDeployHintItem(queuer, item)
-    if source == nil or Blacklist[source.prefab] then
+    if source == nil or Black_List[source.prefab] then
         return
     end
 
@@ -295,13 +300,14 @@ end
 
 -- 兼容几何布局
 local owners = setmetatable({}, { __mode = "k" })
-local function GetGeometricSnap(queuer, deploy_fn, building)
+local function GetGeometricSnap(queuer, deploy_fn, building, item)
     local root
     if building then
         -- 建造坐标由几何布局包装的建造接口修正
         local builder = queuer.inst.replica.builder
         root = builder and builder.MakeRecipeAtPoint
     elseif deploy_fn == queuer.DeployActiveItem then
+        if item and Black_Snap_List[item.prefab] then return end
         -- 普通右键部署在发送 RPC 时修正坐标；以下物品遵守几何布局的原有豁免规则
         local active = queuer.inst.replica.inventory:GetActiveItem()
         for _, tag in ipairs({ "wallbuilder", "fencebuilder", "gatebuilder", "groundtile" }) do
@@ -526,7 +532,7 @@ local function InstallHooks(queuer)
             if current then spec = current.spec else spec = GetSpec(self, item) end
             local pc = self.inst.components.playercontroller
             local recipe = current and current.recipe or (item == nil and pc.placer_recipe)
-            snap = GetGeometricSnap(self, deploy_fn, recipe ~= nil and recipe ~= false)
+            snap = GetGeometricSnap(self, deploy_fn, recipe ~= nil and recipe ~= false, item)
             if recipe then
                 -- 建造首个建筑后当前配方可能被清空，继续用批次保存的配方检查剩余点位
                 local rotation = current and current.rotation or (pc.placer and pc.placer:GetRotation() or 0)
