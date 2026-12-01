@@ -2453,8 +2453,60 @@ function ActionQueuer:GetDeploySpacing(item)
 		if item.prefab:find(key) or item:HasTag(key) then return spacing end
 	end
 	local spacing = item.replica.inventoryitem:DeploySpacingRadius()
+	if item.prefab == "bullkelp_root" and item.replica.inventoryitem:GetDeployMode() == DEPLOYMODE.WATER then
+		--海带成品智能半径为 MEDIUM/2，水上部署另加 0.2 清障距离；原版最终株距为 1.1。
+		local kelp_radius = DEPLOYSPACING_RADIUS[DEPLOYSPACING.MEDIUM] / 2
+		return math.max(spacing, kelp_radius + (spacing + 0.2) / 2) + 0.01
+	end
 	return spacing ~= 0 and spacing or 1
 end
+
+local function HasDeployGridSnap(self)
+	if self._kelp_grid_snap then return true end
+	local controller = self.inst.components.playercontroller
+	local placer = controller and controller.deployplacer and controller.deployplacer.components.placer
+	return placer and placer.ToLatticeCoords and placer.col_offset and placer.row_offset and placer.origin_offset
+end
+
+function ActionQueuer:CanDeployItemAtPoint(item, pos)
+	local inventoryitem = item and item.replica.inventoryitem
+	if not inventoryitem then return false end
+	if item.prefab == "bullkelp_root" and inventoryitem:GetDeployMode() == DEPLOYMODE.WATER
+		and (self._kelp_bypass_snap or HasDeployGridSnap(self)) then
+		--批量网格已确定坐标；预览和执行都按该点检查，避免几何布局再次吸附。
+		return inventoryitem:IsDeployable(self.inst) and TheWorld.Map:CanDeployAtPointInWater(pos, item, nil,
+			{ land = 0.2, boat = 0.2, radius = inventoryitem:DeploySpacingRadius() })
+	end
+	return inventoryitem:CanDeploy(pos, nil, self.inst)
+end
+
+local function IsQueuedKelpPoint(deployer, pos)
+	local point = ActionQueuer._kelp_deploy_point
+	return deployer == ActionQueuer.inst and point and pos and point:DistSq(pos) < 0.000001
+end
+
+--主机的几何布局还会包装 deployable；PrefabPostInit 在组件初始化后执行，拆堆单件也会经过这里。
+AddPrefabPostInit("bullkelp_root", function(inst)
+	local deployable = inst.components.deployable
+	if not deployable or deployable._aq_kelp_deploy_wrapped then return end
+	deployable._aq_kelp_deploy_wrapped = true
+	local Deployable = require("components/deployable")
+	local oldCanDeploy, oldDeploy = deployable.CanDeploy, deployable.Deploy
+	function deployable:CanDeploy(pos, mouseover, deployer, rotation, ...)
+		if self:GetDeployMode() == DEPLOYMODE.WATER and ActionQueuer._kelp_bypass_snap
+			and IsQueuedKelpPoint(deployer, pos) then
+			return Deployable.CanDeploy(self, pos, mouseover, deployer, rotation, ...)
+		end
+		return oldCanDeploy(self, pos, mouseover, deployer, rotation, ...)
+	end
+	function deployable:Deploy(pos, deployer, rotation, ...)
+		if self:GetDeployMode() == DEPLOYMODE.WATER and ActionQueuer._kelp_bypass_snap
+			and IsQueuedKelpPoint(deployer, pos) then
+			return Deployable.Deploy(self, pos, deployer, rotation, ...)
+		end
+		return oldDeploy(self, pos, deployer, rotation, ...)
+	end
+end)
 
 function ActionQueuer:CanSeeTarget(ent)
 	return ent and (TheSim:GetLightAtPoint(ent:GetPosition().x, 0, ent:GetPosition().z) > TUNING.DARK_CUTOFF
@@ -2675,6 +2727,20 @@ function ActionQueuer:SendAction(act, rightclick, target)
 		return
 	end
 	local pos = act:GetActionPoint() or self.inst:GetPosition()
+	if act.action == ACTIONS.DEPLOY and act.invobject and act.invobject.prefab == "bullkelp_root"
+		and self._kelp_bypass_snap and IsQueuedKelpPoint(self.inst, pos) then
+		--原版控制器接口接收指定坐标且保留鼠标物品，不经过几何布局的 RightClick 吸附。
+		local function senddeploy()
+			SendRPCToServer(RPC.ControllerActionButtonDeploy, act.invobject, pos.x, pos.z, act.rotation, true, nil, false)
+		end
+		if playercontroller.locomotor then
+			act.preview_cb = senddeploy
+			playercontroller:DoAction(act)
+		else
+			senddeploy()
+		end
+		return
+	end
 	local controlmods = 10 --force stack and force attack
 	-- 开延迟
 	if playercontroller.locomotor then
@@ -3034,8 +3100,7 @@ local function CanDeployHintAtPoint(self, deploy_fn, pos, item)
 	end
 	if deploy_fn == self.DeployActiveItem then
 		local deploy_item = FindDeployHintItem(self, item)
-		local inventoryitem = deploy_item and deploy_item.replica and deploy_item.replica.inventoryitem
-		return inventoryitem and inventoryitem.CanDeploy and inventoryitem:CanDeploy(pos, nil, self.inst)
+		return self:CanDeployItemAtPoint(deploy_item, pos)
 	end
 	if deploy_fn == self.DropActiveItem then
 		return FindDeployHintItem(self, item) ~= nil
@@ -3743,15 +3808,19 @@ function ActionQueuer:DeployActiveItem(pos, item, skip)
 	local active_item = INV_util:GetActiveItem() or self:GetNewActiveItem(item.prefab)
 	if not active_item then return false end
 	local inventoryitem = active_item.replica.inventoryitem
-	if inventoryitem and inventoryitem:CanDeploy(pos, nil, self.inst) then
+	if inventoryitem and self:CanDeployItemAtPoint(active_item, pos) then
 		local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, pos)
 		local playercontroller = self.inst.components.playercontroller
 		if playercontroller.deployplacer then
 			act.rotation = playercontroller.deployplacer.Transform:GetRotation()
 		end
+		if active_item.prefab == "bullkelp_root" and inventoryitem:GetDeployMode() == DEPLOYMODE.WATER then
+			self._kelp_deploy_point = Vector3(pos.x, pos.y, pos.z)
+			self._kelp_bypass_snap = HasDeployGridSnap(self) and true or false
+		end
 		self:SendActionAndWait(act, true)
 		if not playercontroller.ismastersim and not CompareDeploySpacing(active_item, DEPLOYSPACING.NONE) then
-			while inventoryitem and inventoryitem:CanDeploy(pos, nil, self.inst) do
+			while active_item:IsValid() and self:CanDeployItemAtPoint(active_item, pos) do
 				Sleep(self.action_delay)
 				if self.inst:HasTag("idle") then
 					self:SendActionAndWait(act, true)
@@ -3789,6 +3858,7 @@ function ActionQueuer:DeployActiveItem(pos, item, skip)
 			self:DeployActiveItem(pos, item, true)
 		end
 	end
+	self._kelp_deploy_point, self._kelp_bypass_snap = nil, nil
 	return true
 end
 
@@ -4450,6 +4520,10 @@ end
 -- 这代码是我能看的？
 function ActionQueuer:DeployToSelection(deploy_fn, spacing, item, preview_mode)
 	if not self.TL then return end
+	--换堆时 deployplacer 会短暂消失，几何布局兼容状态保留到本次部署队列结束。
+	self._kelp_grid_snap = nil
+	self._kelp_grid_snap = deploy_fn == self.DeployActiveItem and item and item.prefab == "bullkelp_root"
+		and item.replica.inventoryitem:GetDeployMode() == DEPLOYMODE.WATER and HasDeployGridSnap(self) and true or nil
 	self:MovementPredict()
 	-- 210116 null: cases for snapping positions to farm grid (Tilling, Wormwood planting on soil tiles, etc)
 	--[[local snap_farm = false
@@ -4854,6 +4928,8 @@ function ActionQueuer:ClearSelectionThread()
 end
 
 function ActionQueuer:ClearActionThread(notclosemovement)
+	self._kelp_grid_snap = nil
+	self._kelp_deploy_point, self._kelp_bypass_snap = nil, nil
 	if self._rack_salt_cleanup then self._rack_salt_cleanup() end
 	self._rack_item_spaces = nil
 	if self.action_thread then
