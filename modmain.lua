@@ -442,7 +442,8 @@ allowed_actions = {
 					end
 				end
 			end
-			if act.target and act.target.prefab == 'rock_ice' then
+			--开采冰矿掉落的冰只在收集模式(3挖树根并收集/4收集)下自动拾取
+			if act.target and act.target.prefab == 'rock_ice' and ActionQueuer.autocollect > 2 then
 				for _, ent in pairs(TheSim:FindEntities(ThePlayer:GetPosition().x, 0, ThePlayer:GetPosition().z, 4, nil)) do
 					if ent.prefab == "ice" then
 						ActionQueuer:SelectEntity(ent, 'PICKUP')
@@ -1022,11 +1023,11 @@ allowed_actions = {
 			end
 			if not acceptstacksize then
 				if not IsBusy() or act.time < 0.1 then
-					ActionQueuer:SendControllerRPCSafely(ACTIONS.STORE.code, act.item, act.target)
+					ActionQueuer:SendControllerRPCSafely2(ACTIONS.STORE.code, act.item, act.target)
 				end
 				return
 			end
-			ActionQueuer:SendControllerRPCSafely(ACTIONS.STORE.code, act.item, act.target)
+			ActionQueuer:SendControllerRPCSafely2(ACTIONS.STORE.code, act.item, act.target)
 			if not ActionQueuer:CanSeeTarget(act.target) then
 				local num = act.target.replica.container and act.target.replica.container:GetNumSlots() or 10
 				for i = 1, num do
@@ -1113,6 +1114,8 @@ allowed_actions = {
 	["SHAVE"] = {
 		isleftclick = true,
 		rpc = function(act)
+			--剃毛中途会移除 busy 标签，但 doing 仍在，不能再次排入同一个动作。
+			if IsBusy() then return end
 			if act.target == ActionQueuer.inst then
 				SendRPCToServer(RPC.LeftClick, ACTIONS.SHAVE.code, act.target:GetPosition().x,
 					act.target:GetPosition().z,
@@ -1142,9 +1145,9 @@ allowed_actions = {
 				return (act.time - act.busytime) > 1
 				--inst:AddTag("has_beard")
 			elseif act.target:HasTag("beefalo") then
-				if act.target:HasTag('sleeping') then
-					return not act.target:HasTag("has_beard")
-				elseif ActionQueuer:HaveAnotherSelectedEnt(act.target) then
+				if not act.target:HasTag("has_beard") then
+					return true
+				elseif not act.target:HasTag('sleeping') and ActionQueuer:HaveAnotherSelectedEnt(act.target) then
 					return true
 				end
 			else
@@ -2008,7 +2011,7 @@ allowed_actions = {
 	["DRY"] = {
 		rpc = function(act)
 			if not IsBusy() or act.time < 0.1 then
-				ActionQueuer:SendControllerRPCSafely(ACTIONS["DRY"].code, act.item, act.target)
+				ActionQueuer:SendControllerRPCSafely2(ACTIONS["DRY"].code, act.item, act.target)
 			end
 		end,
 		controllertable = {},
@@ -2040,15 +2043,7 @@ allowed_actions = {
 		end,
 		exit_loop_fn = function(act)
 			if act.target and act.target.prefab and allowed_actions.RUMMAGE.meatrack_list[act.target.prefab] then
-				local num = act.target.replica.container and act.target.replica.container:GetNumSlots() or 3
-				for i = 1, num do
-					SendRPCToServer(RPC.MoveItemFromAllOfSlot, i, act.target)
-				end
-				act.target:DoTaskInTime(2 * FRAMES, function()
-					for i = 1, num do
-						SendRPCToServer(RPC.MoveItemFromAllOfSlot, i, act.target)
-					end
-				end)
+				ActionQueuer:TakeRackItems(act.target)
 			end
 		end,
 	},
@@ -2809,8 +2804,7 @@ local function CreateDeployHintMarker()
 	marker.AnimState:SetBuild("sign_mini")
 	marker.AnimState:PlayAnimation("idle", true)
 	marker.AnimState:SetLightOverride(1)
-	local placer = marker:AddComponent("placer")
-	placer.hide_inv_icon = false
+	--提示标记只需 NOBLOCK；placer 的移除回调会干扰几何布局的鼠标物品隐藏。
 	return marker
 end
 
@@ -2998,6 +2992,27 @@ local function CountDeployedHintPositions(deployed_pos)
 	return count
 end
 
+local function GetBuildGridSpacing(recipe)
+	local spacing = recipe.min_spacing or 3.2
+	if spacing ~= spacing or spacing <= 0 then spacing = 1 end
+	--Transform 使用单精度坐标，留出余量避免恰好等于最小间距时隔点失败。
+	return spacing + 0.01
+end
+
+--批量网格已确定坐标，直接使用原版接口，避免几何布局的 replica 包装再次吸附。
+local function CanBuildQueuedRecipeAtPoint(self, pos, recipe, rotation)
+	return TheWorld.Map:CanDeployRecipeAtPoint(pos, recipe, rotation, self.inst)
+end
+
+local function MakeQueuedRecipeAtPoint(self, recipe, pos, rotation, skin)
+	self:RememberRecipe(recipe, skin)
+	local builder = self.inst.components.builder
+	if builder then
+		return builder:MakeRecipeAtPoint(recipe, pos, rotation, skin)
+	end
+	return self.inst.components.playercontroller:RemoteMakeRecipeAtPoint(recipe, pos, rotation, skin)
+end
+
 local function CanBuildHintAtPoint(self, pos)
 	local playercontroller = self.inst.components.playercontroller
 	local recipe = playercontroller and playercontroller.placer_recipe
@@ -3005,7 +3020,7 @@ local function CanBuildHintAtPoint(self, pos)
 	if not recipe or not builder then return false end
 	if not builder:IsBuildBuffered(recipe.name) and not builder:CanBuild(recipe.name) then return false end
 	local rotation = playercontroller.placer and playercontroller.placer:GetRotation() or 0
-	return builder:CanBuildAtPoint(pos, recipe, rotation)
+	return CanBuildQueuedRecipeAtPoint(self, pos, recipe, rotation)
 end
 
 local function CanDeployHintAtPoint(self, deploy_fn, pos, item)
@@ -3053,8 +3068,10 @@ local function redir_valid_pos(self, deploy_fn, spacing, item)
 	local adjusted_spacing_z = diagonal and spacing * 0.7 or spacing
 	local width = math.floor(self.TL:Dist(self.TR) / adjusted_spacing_x)
 	local height = math.floor(self.TL:Dist(self.BL) / (width < 1 and adjusted_spacing_x or adjusted_spacing_z))
-	if height >= 1 then
-		height = self.endless_deploy and 100 or height
+	--局内设置可随时修改；单行框选也要沿下一行继续部署。
+	self.endless_deploy = MOD_util:GetMOption("aq_endless_deploy", default_aq_endless_deploy) or false
+	if self.endless_deploy then
+		height = math.max(height, 100)
 	end
 	local start_x, _, start_z = self.TL:Get()
 	local terraforming = false
@@ -3311,7 +3328,7 @@ function ActionQueuer:SelectionBox(rightclick)
 				local playercontroller = self.inst.components.playercontroller
 				local recipe = playercontroller.placer_recipe
 				deploy_fn = null
-				spacing = recipe.min_spacing or 3.2
+				spacing = GetBuildGridSpacing(recipe)
 				if spacing <= 0 then spacing = 1 end --min_spacing=0的配方不能当网格间距用，会除0死循环
 				item = nil
 			end
@@ -3630,7 +3647,7 @@ function ActionQueuer:OnUp(rightclick) -- 抬起
 				local rotation = playercontroller.placer:GetRotation()
 				local skin = playercontroller.placer_recipe_skin
 				local builder = self.inst.replica.builder
-				local spacing = recipe.min_spacing or 3.2
+				local spacing = GetBuildGridSpacing(recipe)
 				if spacing <= 0 then spacing = 1 end --min_spacing=0的配方（如温蒂墓碑）不能当网格间距用，会除0死循环
 				self:DeployToSelection(function(self, pos, item)
 					--若上一座建筑弹出的写字界面（如温蒂墓碑的墓志铭输入框）还没关闭，先等玩家关闭再继续
@@ -3643,8 +3660,8 @@ function ActionQueuer:OnUp(rightclick) -- 抬起
 						if not builder:CanBuild(recipe.name) then return false end
 						builder:BufferBuild(recipe.name)
 					end
-					if builder:CanBuildAtPoint(pos, recipe, rotation) then
-						builder:MakeRecipeAtPoint(recipe, pos, rotation, skin)
+					if CanBuildQueuedRecipeAtPoint(self, pos, recipe, rotation) then
+						MakeQueuedRecipeAtPoint(self, recipe, pos, rotation, skin)
 						self:Wait()
 						--建造后弹出了写字界面（墓碑墓志铭）时，等玩家写完关闭再继续下一座，避免输入框叠加
 						while self.inst:IsValid() and ThePlayer ~= nil and ThePlayer.HUD ~= nil
@@ -3956,6 +3973,28 @@ function ActionQueuer:MakeTool(toolfn, oldhandtool, hasclickequip)
 	end]]
 
 	return maketool
+end
+
+--逐槽使用原版容量预测，满包时不触发晾架物品移出再回填。
+function ActionQueuer:TakeRackItems(target)
+	local container = target and target.replica.container
+	local inventory = self.inst.replica.inventory
+	if not container or not container:IsOpenedBy(self.inst) then return end
+	for slot = 1, container:GetNumSlots() do
+		local deadline = GetTime() + 2
+		--上一槽的预测尚未确认时继续发送会被原版丢弃。
+		while (container.classified and container.classified.IsBusy and container.classified:IsBusy())
+			or (inventory.classified and inventory.classified.IsBusy and inventory.classified:IsBusy()) do
+			if not target:IsValid() or not container:IsOpenedBy(self.inst) or GetTime() >= deadline then return end
+			Sleep(FRAMES)
+		end
+		if not target:IsValid() or not container:IsOpenedBy(self.inst) then return end
+		local item = container:GetItemInSlot(slot)
+		local master_inventory = self.inst.components.inventory
+		if item and (not master_inventory or master_inventory:CanAcceptCount(item) > 0) then
+			container:MoveItemFromAllOfSlot(slot, self.inst)
+		end
+	end
 end
 
 function ActionQueuer:IsHoldingItem(item, all)
@@ -4319,6 +4358,10 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item, preview_mode)
 	if height < 1 then countStep = { { 1, 0 }, { 1, 0 }, { 1, 0 }, { 1, 0 } } end -- 210130 null: bliz fix (210127)
 	local deployed_pos = {}
 	self.action_thread = StartThread(function()
+		--原版下一帧才通知服务器切换预测，切换会清空动作；首个部署必须排在通知之后。
+		while self.inst._setpredictionrpctask do
+			Sleep(FRAMES)
+		end
 		self.inst:ClearBufferedAction()
 
 		while self.inst:IsValid() do
@@ -4854,6 +4897,12 @@ end)
 local data = RW_util:LoadData('lastcraft') or {}
 local last_recipe, last_skin = data.recipe, data.skin
 
+function ActionQueuer:RememberRecipe(recipe, skin)
+	last_recipe, last_skin = recipe, skin
+	data.recipe, data.skin = recipe, skin
+	RW_util:SaveData(data, 'lastcraft')
+end
+
 MOD_util:AddKeyUpHandler("aq_recipekey", default_aq_recipekey, function()
 	if not GAME_util:InGame() then return end
 	--然后尝试解控和制作
@@ -4881,18 +4930,14 @@ AddClassPostConstruct("components/builder_replica", function(self)
 	local BuilderReplicaMakeRecipeFromMenu = self.MakeRecipeFromMenu
 	function self:MakeRecipeFromMenu(recipe, skin, ...)
 		-- 记录上次制作的物品和皮肤
-		last_recipe, last_skin = recipe, skin
-		data.recipe, data.skin = recipe, skin
-		RW_util:SaveData(data, 'lastcraft')
+		ActionQueuer:RememberRecipe(recipe, skin)
 		return BuilderReplicaMakeRecipeFromMenu(self, recipe, skin, ...)
 	end
 
 	-- 制作建筑
 	local BuilderReplicaMakeRecipeAtPoint = self.MakeRecipeAtPoint
 	function self:MakeRecipeAtPoint(recipe, pt, rot, skin, ...)
-		last_recipe, last_skin = recipe, skin
-		data.recipe, data.skin = recipe, skin
-		RW_util:SaveData(data, 'lastcraft')
+		ActionQueuer:RememberRecipe(recipe, skin)
 		return BuilderReplicaMakeRecipeAtPoint(self, recipe, pt, rot, skin, ...)
 	end
 end)
