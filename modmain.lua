@@ -2044,8 +2044,10 @@ allowed_actions = {
 		exit_loop_fn = function(act)
 			if act.target and act.target.prefab and allowed_actions.RUMMAGE.meatrack_list[act.target.prefab] then
 				ActionQueuer:TakeRackItems(act.target)
-				--首轮瞬收后等原版回填盐，再前往下一架；取消排队会清理等待。
-				while ActionQueuer._rack_salt_cleanup do Sleep(FRAMES) end
+				--固定两帧后再收一次，清掉回填的盐。
+				act.target:DoTaskInTime(2 * FRAMES, function()
+					ActionQueuer:TakeRackItems(act.target)
+				end)
 			end
 		end,
 	},
@@ -3091,6 +3093,11 @@ local function CanBuildHintAtPoint(self, pos)
 	return CanBuildQueuedRecipeAtPoint(self, pos, recipe, rotation)
 end
 
+function ActionQueuer:GetTillTool()
+	local item = INV_util:GetHandsEquip()
+	if item and item:IsValid() and self:HasActionComponent(item, "farmtiller") then return item end
+end
+
 local function CanDeployHintAtPoint(self, deploy_fn, pos, item)
 	if deploy_fn == null then
 		return CanBuildHintAtPoint(self, pos)
@@ -3106,7 +3113,7 @@ local function CanDeployHintAtPoint(self, deploy_fn, pos, item)
 		return FindDeployHintItem(self, item) ~= nil
 	end
 	if deploy_fn == self.TillAtPoint then
-		return FindDeployHintItem(self, item) ~= nil and TheWorld.Map:CanTillSoilAtPoint(pos.x, 0, pos.z)
+		return self:GetTillTool() ~= nil and TheWorld.Map:CanTillSoilAtPoint(pos.x, 0, pos.z)
 	end
 	if deploy_fn == self.WormwoodPlantAtPoint then
 		return FindDeployHintItem(self, item) ~= nil and TheWorld.Map:CanTillSoilAtPoint(pos.x, 0, pos.z)
@@ -3878,9 +3885,11 @@ end
 -- 开垦
 function ActionQueuer:TillAtPoint(pos, item)
 	local x, y, z = pos:Get()
-	if not INV_util:GetHandsEquip() then return false end
+	--锄头可能在上一格耗尽并被替换，不能继续使用框选开始时的旧工具。
+	item = self:GetTillTool()
+	if not item then return false end
 	if TheWorld.Map:CanTillSoilAtPoint(x, y, z) then -- 201221 null: Fix for when objects block Tilling
-		local act = BufferedAction(self.inst, nil, ACTIONS.TILL, item and item:IsValid() and item, pos)
+		local act = BufferedAction(self.inst, nil, ACTIONS.TILL, item, pos)
 		self:SendActionAndWait(act, false)        -- false = RPC.LeftClick, avoids Geometric Placement mod's RPC.RightClick snap overrides
 	end
 	return true
@@ -4052,7 +4061,6 @@ function ActionQueuer:TakeRackItems(target)
 	local container = target and target:IsValid() and target.replica.container
 	local inventory = self.inst.replica.inventory
 	if not container or not container:IsOpenedBy(self.inst) then return end
-	if self._rack_salt_cleanup then self._rack_salt_cleanup() end
 	local master_inventory = self.inst.components.inventory
 	--同一队列共用预留，避免下一架或补盐读到尚未同步的空格。
 	local spaces = self.action_thread and self._rack_item_spaces or {}
@@ -4113,62 +4121,6 @@ function ActionQueuer:TakeRackItems(target)
 		end
 		return count - remaining
 	end
-	local function take(slot, count, accepted)
-		if accepted <= 0 then return end
-		if master_inventory then
-			--主机立即更新库存，可逐槽直接检查；没有逐槽等待。
-			if accepted >= count then
-				container:MoveItemFromAllOfSlot(slot, self.inst)
-			else
-				container:MoveItemFromCountOfSlot(slot, self.inst, accepted)
-			end
-		elseif accepted >= count then
-			SendRPCToServer(RPC.MoveItemFromAllOfSlot, slot, target)
-		else
-			SendRPCToServer(RPC.MoveItemFromCountOfSlot, slot, target, nil, accepted)
-		end
-	end
-	local pending, ready = {}, {}
-	local function watchsalt(slot)
-		pending[slot] = true
-		if self._rack_salt_cleanup then return end
-		local task, cleanup
-		local deadline = GetTime() + 3
-		local function onitemget(_, data)
-			if data and pending[data.slot] and data.item and data.item.prefab == "saltrock" then
-				ready[data.slot] = data.item
-			end
-		end
-		cleanup = function()
-			if task then task:Cancel(); task = nil end
-			target:RemoveEventCallback("itemget", onitemget)
-			target:RemoveEventCallback("onremove", cleanup)
-			self.inst:RemoveEventCallback("onremove", cleanup)
-			if self._rack_salt_cleanup == cleanup then self._rack_salt_cleanup = nil end
-		end
-		self._rack_salt_cleanup = cleanup
-		target:ListenForEvent("itemget", onitemget)
-		target:ListenForEvent("onremove", cleanup)
-		self.inst:ListenForEvent("onremove", cleanup)
-		task = self.inst:DoPeriodicTask(FRAMES, function()
-			if not target:IsValid() or not container:IsOpenedBy(self.inst) or GetTime() >= deadline then
-				cleanup()
-				return
-			end
-			for salt_slot, salt in pairs(ready) do
-				--itemget 比客户端槽位预览刷新早；确认是该盐后只补收一次。
-				if salt:IsValid() and container:GetItemInSlot(salt_slot) == salt then
-					pending[salt_slot], ready[salt_slot] = nil, nil
-					if not salt.replica.inventoryitem:IsLockedInSlot() then
-						local count = salt.replica.stackable and salt.replica.stackable:StackSize() or 1
-						local accepted = master_inventory and master_inventory:CanAcceptCount(salt, count) or reserve(salt, count)
-						take(salt_slot, count, accepted)
-					end
-				end
-			end
-			if not next(pending) then cleanup() end
-		end)
-	end
 	for slot = 1, container:GetNumSlots() do
 		local item = container:GetItemInSlot(slot)
 		if item and item.replica.inventoryitem and not item.replica.inventoryitem:IsLockedInSlot() then
@@ -4176,13 +4128,18 @@ function ActionQueuer:TakeRackItems(target)
 			local count = stackable and (stackable:IsOverStacked() and stackable:OriginalMaxSize() or stackable:StackSize()) or 1
 			local accepted = master_inventory and master_inventory:CanAcceptCount(item, count) or reserve(item, count)
 			if accepted > 0 then
-				local salticon = item.components and item.components.driedsalticon
-				if target.prefab == "meatrack_hermit_multi" and salticon and salticon.showicon:value()
-					and accepted >= (stackable and stackable:StackSize() or 1) then
-					--必须在发包前监听，主机取物也可能同步触发事件。
-					watchsalt(slot)
+				if master_inventory then
+					--主机立即更新库存，可逐槽直接检查；没有逐槽等待。
+					if accepted >= count then
+						container:MoveItemFromAllOfSlot(slot, self.inst)
+					else
+						container:MoveItemFromCountOfSlot(slot, self.inst, accepted)
+					end
+				elseif accepted >= count then
+					SendRPCToServer(RPC.MoveItemFromAllOfSlot, slot, target)
+				else
+					SendRPCToServer(RPC.MoveItemFromCountOfSlot, slot, target, nil, accepted)
 				end
-				take(slot, count, accepted)
 			end
 		end
 	end
@@ -4930,7 +4887,6 @@ end
 function ActionQueuer:ClearActionThread(notclosemovement)
 	self._kelp_grid_snap = nil
 	self._kelp_deploy_point, self._kelp_bypass_snap = nil, nil
-	if self._rack_salt_cleanup then self._rack_salt_cleanup() end
 	self._rack_item_spaces = nil
 	if self.action_thread then
 		KillThreadsWithID(self.action_thread.id)
