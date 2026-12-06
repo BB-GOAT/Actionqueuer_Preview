@@ -170,6 +170,35 @@ local function IsBusy(doer)
 	return doer and doer.components.playercontroller and
 		doer.components.playercontroller:IsDoingOrWorking()
 end
+local ARRIVE_STEP = 0.15
+local function GetActionArriveDist(player, action, target)
+	if action.arrivedist ~= nil then
+		return action.arrivedist
+	end
+	local arrive_dist
+	if action.distance ~= nil then
+		arrive_dist = math.max(ARRIVE_STEP + target:GetPhysicsRadius(0) + player:GetPhysicsRadius(0), action.distance)
+	else
+		arrive_dist = ARRIVE_STEP + target:GetPhysicsRadius(0) + player:GetPhysicsRadius(0)
+		arrive_dist = arrive_dist + 0.75
+		if action.mindistance ~= nil and action.mindistance > arrive_dist then
+			arrive_dist = action.mindistance
+		end
+	end
+	return arrive_dist
+end
+local function IsInActionRange(player, action, target)
+	if target == nil or action == nil then
+		return true
+	end
+	local arrive_dist = GetActionArriveDist(player, action, target)
+	--服务端到达判定还留了半帧奔跑距离的余量：run_dist = 跑速 * dt * 0.5
+	local locomotor = player.components.locomotor
+	local runspeed = locomotor and locomotor.GetRunSpeed and locomotor:GetRunSpeed() or TUNING.WILSON_RUN_SPEED
+	local run_dist = runspeed * FRAMES * 0.5
+	local arrive_dsq = math.max(arrive_dist * arrive_dist, run_dist * run_dist)
+	return distsq(target:GetPosition(), player:GetPosition()) <= arrive_dsq
+end
 local function IsTalking(doer)
 	doer = doer or ThePlayer
 	local talker = doer and doer.components and doer.components.talker
@@ -642,6 +671,11 @@ allowed_actions = {
         end, ]]
 		rpc = function(act) --self.selected_ents[ent].rightclick
 			-- print(self.selected_ents[ent].rightclick)
+			if not ThePlayer.replica.rider or not ThePlayer.replica.rider:IsRiding() then
+				SendRPCToServer(RPC.LeftClick, ACTIONS.PICKUP.code, act.target:GetPosition().x,
+					act.target:GetPosition().z, act.target)
+				return
+			end
 			if act.time < 0.1 then
 				SendRPCToServer(RPC.LeftClick, ACTIONS.PICKUP.code, act.target:GetPosition().x,
 					act.target:GetPosition().z, act.target)
@@ -657,7 +691,7 @@ allowed_actions = {
 			end
 		end,
 		breakfn = function(act)
-			local selecttable = ActionQueuer and ActionQueuer:GetSelectedEnt(act.target)
+			--[[local selecttable = ActionQueuer and ActionQueuer:GetSelectedEnt(act.target)
 			--rightclick will lead fast break for fast pickup
 			if selecttable and selecttable.rightclick then
 				if act.time > 0.1 and (ActionQueuer.inst.AnimState:IsCurrentAnimation("pickup_pst"))
@@ -670,7 +704,7 @@ allowed_actions = {
 					end)
 					return true
 				end
-			end
+			end]]
 		end,
 		noactfn = function(act)
 			ActionQueuer:DeselectEntity(act.target)
@@ -2231,6 +2265,9 @@ local function addactionlist(actionidtab, rpctype)
 end
 addactionlist({ 'REPAIR_LEGION', 'POWERABSORB', 'BOTTLESSOUL', 'POWERPRINT', 'REPAIRCOMMON', 'MEDALSTAFFDEVOUR',
 	'DOPROPHESY', 'GRAFTING_TREE', 'MEDALNORMALTRANSPLANT', 'FISHMOONINWATER', 'USE_UPGRADEKIT', 'MEDALMAKEVARIATION', })
+local busy_rapid_next_actions = {
+	PICKUP = true,
+}
 local function addallactions()
 	local custom_act = function(actionid)
 		return {
@@ -2253,6 +2290,13 @@ local function addallactions()
 	for k, v in pairs(ACTIONS) do
 		if not allowed_actions[k] and not table.contains(banactions, k) then --
 			allowed_actions[k] = allowed_actions[k] or custom_act(k)
+		end
+	end
+	do
+		for k, v in pairs(busy_rapid_next_actions) do
+			if allowed_actions[k] then
+				allowed_actions[k].busy_rapid_next = v
+			end
 		end
 	end
 end
@@ -2321,9 +2365,11 @@ end
 function ActionQueuer:InitFn(inst)
 	ThePlayer:ListenForEvent("performaction", function(inst, data)
 		self.performaction = true
+		self.performaction_time = GetTime()
 	end)
 
 	self.inst = inst
+	self.performaction_time = -100
 
 	self:creatSelectionWidget()
 
@@ -2501,6 +2547,7 @@ AddPrefabPostInit("bullkelp_root", function(inst)
 		end
 		return oldCanDeploy(self, pos, mouseover, deployer, rotation, ...)
 	end
+
 	function deployable:Deploy(pos, deployer, rotation, ...)
 		if self:GetDeployMode() == DEPLOYMODE.WATER and ActionQueuer._kelp_bypass_snap
 			and IsQueuedKelpPoint(deployer, pos) then
@@ -4068,9 +4115,13 @@ function ActionQueuer:TakeRackItems(target)
 		if not destination or destination == container then return end
 		for slot = 1, destination:GetNumSlots() do
 			local item = destination:GetItemInSlot(slot)
-			spaces[#spaces + 1] = { destination = destination, slot = slot, item = item,
+			spaces[#spaces + 1] = {
+				destination = destination,
+				slot = slot,
+				item = item,
 				count = item and item.replica.stackable and item.replica.stackable:StackSize() or (item and 1 or 0),
-				specialized = specialized }
+				specialized = specialized
+			}
 		end
 	end
 	if not master_inventory and not (self.action_thread and self._rack_item_spaces) then
@@ -4098,7 +4149,8 @@ function ActionQueuer:TakeRackItems(target)
 					if pass == 1 and stackable and destination:AcceptsStacks() and stackable:CanStackWith(item) then
 						room = math.max(0, stackable:MaxSize() - space.count)
 					elseif pass == 2 and not space.item then
-						room = destination:AcceptsStacks() and item.replica.stackable and item.replica.stackable:MaxSize() or 1
+						room = destination:AcceptsStacks() and item.replica.stackable and
+							item.replica.stackable:MaxSize() or 1
 					end
 					local amount = math.min(remaining, room)
 					if amount > 0 then
@@ -4125,7 +4177,8 @@ function ActionQueuer:TakeRackItems(target)
 		local item = container:GetItemInSlot(slot)
 		if item and item.replica.inventoryitem and not item.replica.inventoryitem:IsLockedInSlot() then
 			local stackable = item.replica.stackable
-			local count = stackable and (stackable:IsOverStacked() and stackable:OriginalMaxSize() or stackable:StackSize()) or 1
+			local count = stackable and
+				(stackable:IsOverStacked() and stackable:OriginalMaxSize() or stackable:StackSize()) or 1
 			local accepted = master_inventory and master_inventory:CanAcceptCount(item, count) or reserve(item, count)
 			if accepted > 0 then
 				if master_inventory then
@@ -4186,6 +4239,7 @@ function ActionQueuer:ApplyToSelection(notclearbuffer)
 		--储存最初始的手部物品
 		local hand_item = INV_util:GetHandsEquip()
 		local work_tool
+		self.performaction_time = GetTime()
 		while self.inst:IsValid() do
 			--获取最近的目标前先进行无尽选取
 			if self.endless_repeat then
@@ -4242,6 +4296,7 @@ function ActionQueuer:ApplyToSelection(notclearbuffer)
 				self.no_act_time = nil
 
 				self.performaction = nil
+
 				while acttab do
 					do
 						if self.mem.not_unique_target == nil then
@@ -4256,6 +4311,7 @@ function ActionQueuer:ApplyToSelection(notclearbuffer)
 						author_print('break_by_delete_ent')
 						break
 					end
+
 					--物品数目
 					local nowstacknum = ENT_util:GetStacksize(update_item)
 					local lookfor_new_inv_item
@@ -4286,6 +4342,20 @@ function ActionQueuer:ApplyToSelection(notclearbuffer)
 					if not ENT_util:IsValid(target) then
 						author_print('break_by_notvalident')
 						break
+					end
+					--busy_rapid_next
+					--检测到玩家处于busy，有下一个目标，就推掉这一个选择下一个
+					if acttab.busy_rapid_next then
+						if (GetTime() - self.performaction_time > (acttab.busy_rapid_next_time or 0.1))
+							and self.inst:HasTag("busy")
+							and IsInActionRange(self.inst, act and (act.action or act), target)
+							and self:HaveAnotherSelectedEnt(target) then
+							if not self.inst.replica.rider or not self.inst.replica.rider:IsRiding() then
+								self.performaction_time = GetTime() + ((acttab.busy_rapid_next_time or 0.1) + 1)
+								author_print('break_by_busy_rapid_next')
+								break
+							end
+						end
 					end
 					--stacknumdirty break测试
 					local stacknumdirty = lookfor_new_inv_item or (laststacknum ~= nowstacknum)

@@ -29,7 +29,7 @@ shipwrecked_compatible = false
 icon_atlas = "modicon.xml"
 icon = "modicon.tex"
 
-version = "2.2.31"
+version = "2.2.32"
 server_filter_tags = {}
 local null_options = {
 	{ description = "", data = 0 }
