@@ -211,6 +211,15 @@ AddComponentPostInit("playercontroller", function(self, inst)
         
         return PlayerControllerIsControlPressed(self, control)
     end
+    local PlayerControllerIsAnyOfControlsPressed = self.IsAnyOfControlsPressed
+    self.IsAnyOfControlsPressed = function(self, ...)
+        if self.ismastersim and ActionQueuer.beaver_hold then
+            for _, control in ipairs({...}) do
+                if control == ActionQueuer.beaver_hold then return true end
+            end
+        end
+        return PlayerControllerIsAnyOfControlsPressed(self, ...)
+    end
 end)
 
 AddClassPostConstruct("components/builder_replica", function(self)

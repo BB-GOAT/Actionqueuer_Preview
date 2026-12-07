@@ -4,6 +4,7 @@ local headings = {[0] = true, [45] = false, [90] = false, [135] = true, [180] = 
 local easy_stack = {minisign_item = "structure", minisign_drawn = "structure", spidereggsack = "spiderden"}
 local entity_morph = {spiderhole = "spiderhole_rock"}
 local moving_target = {tumbleweed = true}
+local beaver_work = {[ACTIONS.CHOP] = true, [ACTIONS.MINE] = true, [ACTIONS.DIG] = true, [ACTIONS.HAMMER] = true, [ACTIONS.REMOVELUNARBUILDUP] = true}
 local deploy_spacing = {wall = 1, fence = 1, trap = 2, mine = 2, turf = 4, moonbutterfly = 4}
 local drop_spacing = {trap = 2}
 local unselectable_tags = {"DECOR", "FX", "INLIMBO", "NOCLICK", "player"}
@@ -481,9 +482,26 @@ function ActionQueuer:GetAction(target, rightclick, pos)
     return nil
 end
 
+function ActionQueuer:SetBeaverHold(control)
+    local playercontroller = self.inst.components.playercontroller
+    if not playercontroller.ismastersim then
+        if self.beaver_hold and self.beaver_hold ~= control then
+            playercontroller:RemoteStopControl(self.beaver_hold)
+        end
+        if control and playercontroller.remote_controls[control] == nil then
+            playercontroller.remote_controls[control] = 0
+            SendRPCToServer(control == CONTROL_PRIMARY and RPC.LeftClick or RPC.RightClick)
+        end
+    end
+    self.beaver_hold = control
+end
+
 function ActionQueuer:SendAction(act, rightclick, target)
     DebugPrint("Sending action:", act)
     local playercontroller = self.inst.components.playercontroller
+    local beaver_hold = self.inst:HasTag("beaver") and beaver_work[act.action] and
+        ((act.action == ACTIONS.HAMMER or (act.action == ACTIONS.DIG and target and target:HasTag("sign"))) and CONTROL_SECONDARY or CONTROL_PRIMARY) or nil
+    self:SetBeaverHold(beaver_hold)
     if playercontroller.ismastersim then
         self.inst.components.combat:SetTarget(nil)
         playercontroller:DoAction(act)
@@ -491,6 +509,8 @@ function ActionQueuer:SendAction(act, rightclick, target)
     end
     local pos = act:GetActionPoint() or self.inst:GetPosition()
     local controlmods = 10 --force stack and force attack
+    local left_released = beaver_hold ~= CONTROL_PRIMARY or nil
+    local right_released = beaver_hold ~= CONTROL_SECONDARY or nil
 
     if act.action == ACTIONS.STORE and target and target.replica.container then
         local container = target.replica.container
@@ -517,17 +537,17 @@ function ActionQueuer:SendAction(act, rightclick, target)
     if playercontroller.locomotor then
         act.preview_cb = function()
             if rightclick then
-                SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, true, nil, nil, act.action.mod_name)
+                SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, right_released, nil, nil, act.action.mod_name)
             else
-                SendRPCToServer(RPC.LeftClick, act.action.code, pos.x, pos.z, target, true, controlmods, nil, act.action.mod_name)
+                SendRPCToServer(RPC.LeftClick, act.action.code, pos.x, pos.z, target, left_released, controlmods, nil, act.action.mod_name)
             end
         end
         playercontroller:DoAction(act)
     else
         if rightclick then
-            SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, true, nil, act.action.canforce, act.action.mod_name)
+            SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, right_released, nil, act.action.canforce, act.action.mod_name)
         else
-            SendRPCToServer(RPC.LeftClick, act.action.code, pos.x, pos.z, target, true, controlmods, act.action.canforce, act.action.mod_name)
+            SendRPCToServer(RPC.LeftClick, act.action.code, pos.x, pos.z, target, left_released, controlmods, act.action.canforce, act.action.mod_name)
         end
     end
 end
@@ -1409,6 +1429,7 @@ end
 
 function ActionQueuer:ClearActionThread()
     if self.action_thread then
+        self:SetBeaverHold(nil)
         DebugPrint("Thread cleared:", self.action_thread.id)
         KillThreadsWithID(self.action_thread.id)
         self.action_thread:SetList(nil)
