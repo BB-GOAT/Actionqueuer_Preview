@@ -671,7 +671,7 @@ allowed_actions = {
         end, ]]
 		rpc = function(act) --self.selected_ents[ent].rightclick
 			-- print(self.selected_ents[ent].rightclick)
-			if not ThePlayer.replica.rider or not ThePlayer.replica.rider:IsRiding() then
+			if ActionQueuer:HaveAnotherSelectedEnt(act.target) and (not ThePlayer.replica.rider or not ThePlayer.replica.rider:IsRiding()) then
 				SendRPCToServer(RPC.LeftClick, ACTIONS.PICKUP.code, act.target:GetPosition().x,
 					act.target:GetPosition().z, act.target)
 				return
