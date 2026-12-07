@@ -455,7 +455,7 @@ function ActionQueuer:Wait(action, target)
         repeat
             Sleep(self.action_delay)
         until not (self.inst.sg and self.inst.sg:HasStateTag("moving")) and not self.inst:HasTag("moving")
-              and self.inst:HasTag("idle") and not self.inst.components.playercontroller:IsDoingOrWorking()
+              and self.inst:HasTag("idle") and not (self.inst.components.playercontroller and self.inst.components.playercontroller:IsDoingOrWorking())
     end
     DebugPrint("Time waited:", GetTime() - current_time)
 end
@@ -463,6 +463,7 @@ end
 function ActionQueuer:GetAction(target, rightclick, pos)
     local pos = pos or target:GetPosition()
     local playeractionpicker = self.inst.components.playeractionpicker
+    if not playeractionpicker then return nil end
     if rightclick then
         for _, act in ipairs(playeractionpicker:GetRightClickActions(pos, target)) do
             if CheckAllowedActions("rightclick", act.action, target) then
@@ -484,6 +485,10 @@ end
 
 function ActionQueuer:SetBeaverHold(control)
     local playercontroller = self.inst.components.playercontroller
+    if not playercontroller then
+        self.beaver_hold = nil
+        return
+    end
     if not playercontroller.ismastersim then
         if self.beaver_hold and self.beaver_hold ~= control then
             playercontroller:RemoteStopControl(self.beaver_hold)
@@ -499,6 +504,7 @@ end
 function ActionQueuer:SendAction(act, rightclick, target)
     DebugPrint("Sending action:", act)
     local playercontroller = self.inst.components.playercontroller
+    if not playercontroller then return end
     local beaver_hold = self.inst:HasTag("beaver") and beaver_work[act.action] and
         ((act.action == ACTIONS.HAMMER or (act.action == ACTIONS.DIG and target and target:HasTag("sign"))) and CONTROL_SECONDARY or CONTROL_PRIMARY) or nil
     self:SetBeaverHold(beaver_hold)
