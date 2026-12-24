@@ -10,8 +10,8 @@
 ## 本仓库的各分支说明
 mmdx-version : 针对[黑化排队论](https://steamcommunity.com/sharedfiles/filedetails/?id=3136701076)制作的补丁Mod [黑化排队论 · 动作预览](https://steamcommunity.com/sharedfiles/filedetails/?id=3514363098)
 
-mmdx-original-version ： 黑化排队论Mod源代码
+mmdx-original-mod ： 黑化排队论Mod源代码
 
 rb3-version ： 针对[ActionQueue RB3 汉化版](https://steamcommunity.com/sharedfiles/filedetails/?id=3018652965)制作的补丁Mod [列队行为学 · 动作预览](https://steamcommunity.com/sharedfiles/filedetails/?id=3479690934)
 
-rb3-original-version ： ActionQueue RB3 汉化版Mod源代码
+rb3-original-mod ： ActionQueue RB3 汉化版Mod源代码
