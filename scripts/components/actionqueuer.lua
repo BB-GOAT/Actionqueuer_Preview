@@ -19,45 +19,27 @@ for i, offset in pairs({{0,0},{0,1},{1,1},{1,0},{1,-1},{0,-1},{-1,-1},{-1,0},{-1
     offsets[i] = Point(offset[1] * 1.5, 0, offset[2] * 1.5)
 end
 
--- 201221 null: added support for snapping Tills to different farm tile grids
 local farm_grid = "3x3"
--- local farm_spacing = 1.333 -- 210116 null: 1.333 (4/3) = selection box spacing for Tilling, Wormwood planting, etc
 
--- 210202 null: selection box spacing / offset for Tilling, Wormwood planting, etc
-local farm_spacing = 4/3 -- 210202 null: use 4/3 higher precision to prevent alignment issues at edge of maps
-local farm3x3_offset = farm_spacing / 2 -- 210202 null: 3x3 grid offset, use 4/3/2 to prevent alignment issues at edge of maps
+local farm_spacing = 4/3
+local double_snake = false
 
-local double_snake = false -- 210127 null: support for snaking within snaking in DeployToSelection()
-
--- 210116 null: 4x4 grid offsets for each heading
-local offsets_4x4 = { -- these are basically margin/offset multipliers, selection box often starts from adjacent tile
-    [0] = {x = 3, z = 3}, -- heading of 0 and 360 are the same
-    [45] = {x = 1, z = 3}, 
-    [90] = {x = -1, z = 3}, 
-    [135] = {x = -1, z = 1}, 
-    [180] = {x = -1, z = -1}, 
-    [225] = {x = 1, z = -1}, 
-    [270] = {x = 3, z = -1}, 
-    [315] = {x = 3, z = 1}, 
+local offsets_4x4 = {
+    [0] = {x = 3, z = 3},
+    [45] = {x = 1, z = 3},
+    [90] = {x = -1, z = 3},
+    [135] = {x = -1, z = 1},
+    [180] = {x = -1, z = -1},
+    [225] = {x = 1, z = -1},
+    [270] = {x = 3, z = -1},
+    [315] = {x = 3, z = 1},
     [360] = {x = 3, z = 3}}
 
--- -- 210116 null: debug Farm spacing function
--- function SetFarmSpacing(num)
---     farm_spacing = num
---     print("farm_spacing: ", farm_spacing)
--- end
--- nspace = SetFarmSpacing
+local mod_cherrypick_fns = {}
 
--- 210705 null: added support for other mods to add their own CherryPick conditions
-local mod_cherrypick_fns = {} -- This will be a list of funtions from other mods
-
-local DebugPrint = TUNING.ACTION_QUEUE_DEBUG_MODE and function(...)
-    local msg = "[ActionQueue]"
-    for i = 1, arg.n do
-        msg = msg.." "..tostring(arg[i])
-    end
-    print(msg)
-end or function() --[[disabled]] end
+local function DebugPrint(...)
+    if TUNING.ACTION_QUEUE_DEBUG_MODE then print("[ActionQueue]", ...) end
+end
 
 local function AddAction(category, action, testfn)
     if type(category) ~= "string" or not allowed_actions[category] then
@@ -91,23 +73,19 @@ local function RemoveActionList(category, ...)
     end
 end
 
---[[global console functions]]
 AddActionQueuerAction = AddAction
 RemoveActionQueuerAction = AddAction
 AddActionQueuerActionList = AddActionList
 RemoveActionQueuerActionList = RemoveActionList
 
---[[allclick]]
 AddActionList("allclick", "CHOP", "MINE", "NET", "EAT")
--- 201222 null: Moved "EAT" from "rightclick" to "allclick" list
 
 AddAction("allclick", "ATTACK", function(target)
     return target:HasTag("wall")
 end)
 
---[[leftclick]]
 AddActionList("leftclick", "ADDFUEL", "ADDWETFUEL", "CHECKTRAP", "COMBINESTACK", "COOK", "DECORATEVASE", "DIG", "DRAW", "DRY",
-"FERTILIZE", "FILL", "GIVE", "HAUNT", "LOWER_SAIL_BOOST", "PLANT", "RAISE_SAIL", "REPAIR_LEAK", "SEW", "TAKEITEM", "UPGRADE", 
+"FERTILIZE", "FILL", "GIVE", "HAUNT", "LOWER_SAIL_BOOST", "PLANT", "RAISE_SAIL", "REPAIR_LEAK", "SEW", "TAKEITEM", "UPGRADE",
 "PLANTSOIL", "INTERACT_WITH", "ERASE_PAPER", "BOTTLE", "ADD_CARD_TO_DECK", "REMOVELUNARBUILDUP")
 
 AddAction("leftclick", "ACTIVATE", function(target)
@@ -117,7 +95,6 @@ AddAction("leftclick", "HARVEST", function(target)
     return target.prefab ~= "birdcage"
 end)
 AddAction("leftclick", "HEAL", function(target)
-    --ThePlayer can only heal themselves, not other players
     return target == ThePlayer or not target:HasTag("player")
 end)
 AddAction("leftclick", "PICKUP", function(target)
@@ -128,135 +105,64 @@ AddAction("leftclick", "SHAVE", function(target)
     return target:HasTag("brushable")
 end)
 
--- 201223 null: left click for PLANTREGISTRY_RESEARCH while equipping plantregistryhat
 AddAction("leftclick", "PLANTREGISTRY_RESEARCH", function(target)
-    local equip_item = ThePlayer.components.playeravatardata.inst.replica.inventory:GetEquippedItem(EQUIPSLOTS.HEAD)
+    local equip_item = ThePlayer.replica.inventory:GetEquippedItem(EQUIPSLOTS.HEAD)
     return equip_item and (equip_item.prefab == "plantregistryhat" or equip_item.prefab == "nutrientsgoggleshat") and
-           target.prefab ~= "farm_plant_randomseed" -- 201223 null: disable research on random seeds to prevent infinite queue issue
+           target.prefab ~= "farm_plant_randomseed"
 end)
 
--- 210203 null: added support for leftclick FEED, when Walter feeds small Woby
 AddAction("leftclick", "FEED", function(target)
     return target.prefab == "wobysmall" or target.prefab == "wobybig" or target == ThePlayer or not target:HasTag("player")
 end)
 
--- 210226 null: added support for left click Wickerbottom book on self for READ (for Wickerbottom / Maxwell)
 AddAction("leftclick", "READ", function(target)
-    local active_item = ThePlayer.components.playeravatardata.inst.replica.inventory:GetActiveItem()
+    local active_item = ThePlayer.replica.inventory:GetActiveItem()
     return active_item and active_item.AnimState and active_item.AnimState:GetBuild() == "books" and
-           target == ThePlayer -- 210226 null: only queue READ if ThePlayer is using a book on themselves
+           target == ThePlayer
 end)
 
-AddAction("leftclick", "STORE", function(target)
-    if target.prefab ~= "meatrack" and target.prefab ~= "meatrack_hermit" and target.prefab ~= "meatrack_hermit_multi" then
-        return false
-    end
-
-    target._aq_block_rummage = true
-
-    if target._aq_block_rummage_task then
-        target._aq_block_rummage_task:Cancel()
-        target._aq_block_rummage_task = nil
-    end
-    target._aq_block_rummage_task = target:DoTaskInTime(1.5, function()
-        target._aq_block_rummage = false
-    end)
-
+local racks = {meatrack = true, meatrack_hermit = true, meatrack_hermit_multi = true}
+local function RackAction(target, open)
+    if not racks[target.prefab] then return false end
+    if open and (target._aq_rummage_until or 0) > GetTime() then return false end
     local container = target.replica.container
+    if not container then return false end
+    local opened = open and container:IsOpenedBy(ThePlayer)
     for i = 1, container:GetNumSlots() do
         local item = container:GetItemInSlot(i)
-        if item == nil or (item and not item:HasTag("dryable")) then
-            return true
-        end
+        if (not item and not opened) or (item and not item:HasTag("dryable")) then return true end
     end
     return false
-end)
+end
 
-AddAction("leftclick", "RUMMAGE", function(target)
-    if target.prefab ~= "meatrack" and target.prefab ~= "meatrack_hermit" and target.prefab ~= "meatrack_hermit_multi" then
-        return false
-    end
-
-    if target._aq_block_rummage then
-        return false
-    end
-
-    local container = target.replica.container
-    for i = 1, container:GetNumSlots() do
-        local item = container:GetItemInSlot(i)
-
-        if container:IsOpenedBy(ThePlayer) then
-            if item and not item:HasTag("dryable") then
-                return true
-            end
-        else
-            if item == nil or (item and not item:HasTag("dryable")) then
-                return true
-            end
-        end
-
-    end
-    return false
-end)
+AddAction("leftclick", "STORE", function(target) return RackAction(target, false) end)
+AddAction("leftclick", "RUMMAGE", function(target) return RackAction(target, true) end)
 
 AddAction("leftclick", "TEACH", function(target)
-    local active_item = ThePlayer.components.playeravatardata.inst.replica.inventory:GetActiveItem()
+    local active_item = ThePlayer.replica.inventory:GetActiveItem()
     return active_item and active_item:HasTag("mapspotrevealer") and
            target == ThePlayer
 end)
 
-AddAction("leftclick", "ADDCOMPOSTABLE", function(target)
-    if target.prefab == "compostingbin" then
-
-        target._aq_block_pick = true
-
-        if target._aq_block_pick_task then
-            target._aq_block_pick_task:Cancel()
-        end
-
-        target._aq_block_pick_task = target:DoTaskInTime(1.5, function()
-            target._aq_block_pick = false
-        end)
-    end
-    return true
-end)
-
+AddAction("leftclick", "ADDCOMPOSTABLE", true)
 AddAction("leftclick", "PICK", function(target)
-    if target.prefab == "compostingbin" and target._aq_block_pick then
-        return false
-    end
-
-    return true
+    return target.prefab ~= "compostingbin" or (target._aq_pick_until or 0) <= GetTime()
 end)
 
---[[rightclick]]
 AddActionList("rightclick", "CASTSPELL", "COOK", "DIG", "DISMANTLE", "FEEDPLAYER", "HAMMER", "REPAIR", "RESETMINE", "TURNON",
 "TURNOFF", "UNWRAP", "TAKEITEM", "POUR_WATER", "DEPLOY_TILEARRIVE", "OCEAN_TRAWLER_LOWER", "OCEAN_TRAWLER_RAISE",
 "SCYTHE", "START_PUSHING", "DRAW_FROM_DECK")
 
--- 201218 null: added support for right click PICK while equipping plantregistryhat
-AddAction("rightclick", "PICK", function(target)
-    local equip_item = ThePlayer.components.playeravatardata.inst.replica.inventory:GetEquippedItem(EQUIPSLOTS.HEAD)
-    return equip_item and (equip_item.prefab == "plantregistryhat" or equip_item.prefab == "nutrientsgoggleshat")
-end)
--- 210103 null: added support for right click PICK while Wormwood (plantkin)
-AddAction("rightclick", "PICK", function(target)
-    return ThePlayer:HasTag("plantkin")
-end)
-AddAction("rightclick", "PICK", function(target)
-    return target.prefab == "otterden"
-end)
+local function PlantInteraction()
+    if ThePlayer:HasTag("plantkin") then return true end
+    local hat = ThePlayer.replica.inventory:GetEquippedItem(EQUIPSLOTS.HEAD)
+    return hat and (hat.prefab == "plantregistryhat" or hat.prefab == "nutrientsgoggleshat")
+end
 
--- 201218 null: added support for right click INTERACT_WITH while equipping plantregistryhat
-AddAction("rightclick", "INTERACT_WITH", function(target)
-    local equip_item = ThePlayer.components.playeravatardata.inst.replica.inventory:GetEquippedItem(EQUIPSLOTS.HEAD)
-    return equip_item and (equip_item.prefab == "plantregistryhat" or equip_item.prefab == "nutrientsgoggleshat")
+AddAction("rightclick", "PICK", function(target)
+    return target.prefab == "otterden" or PlantInteraction()
 end)
-
--- 210103 null: added support for right click INTERACT_WITH while Wormwood (plantkin)
-AddAction("rightclick", "INTERACT_WITH", function(target)
-    return ThePlayer:HasTag("plantkin")
-end)
+AddAction("rightclick", "INTERACT_WITH", PlantInteraction)
 
 AddAction("rightclick", "PICKUP", function(target)
     return target:HasTag("spider")
@@ -267,10 +173,8 @@ AddAction("rightclick", "NABBAG", function(target)
        and not target:HasTag("mineactive") and not target:HasTag("minesprung")
 end)
 
---[[single]]
 AddActionList("single", "CASTSPELL", "DECORATEVASE", "REPAIR_LEAK")
 
---[[noworkdelay]]
 AddActionList("noworkdelay", "ADDFUEL", "ADDWETFUEL", "CHOP", "COOK", "DIG", "DRY", "EAT", "FERTILIZE", "FILL", "HAMMER",
 "HARVEST", "HEAL", "MINE", "PLANT", "REPAIR", "TERRAFORM", "ADDCOMPOSTABLE", "DEPLOY_TILEARRIVE", "PICKUP", "NABBAG",
 "REMOVELUNARBUILDUP")
@@ -282,24 +186,37 @@ AddAction("noworkdelay", "NET", function(target)
     return not ThePlayer.components.locomotor or not target:HasTag("butterfly")
 end)
 
---[[tools]]
 AddActionList("tools", "ATTACK", "CHOP", "DIG", "HAMMER", "MINE", "NET", "SCYTHE", "REMOVELUNARBUILDUP")
 
---[[autocollect]]
 AddActionList("autocollect", "CHOP", "DIG", "HAMMER", "HARVEST", "MINE", "PICK", "PICKUP", "RESETMINE", "SCYTHE", "REMOVELUNARBUILDUP")
 AddAction("autocollect", "GIVE", function(target)
     return target.prefab ~= "mushroom_farm" and target.prefab ~= "moonbase" and not target:HasTag("gemsocket")
 end)
 
---[[collect]]
-AddAction("collect", "PICKUP", function(target)
+local function CanCollect(target)
     return not ( target:HasTag("INLIMBO") or target:HasTag("NOCLICK") or target:HasTag("irreplaceable") or target:HasTag("knockbackdelayinteraction") or
-	      target:HasTag("event_trigger") or target:HasTag("catchable") or target:HasTag("fire") or target:HasTag("light") or target:HasTag("spider") or
-	      target:HasTag("cursed") or target:HasTag("paired") or target:HasTag("bundle") or target:HasTag("heatrock") or target:HasTag("deploykititem") or
-	      target:HasTag("boatbuilder") or target:HasTag("singingshell") or target:HasTag("archive_lockbox") or target:HasTag("simplebook") or
-	      target:HasTag("donotautopick") ) and target:HasTag("_inventoryitem") and target.prefab ~= "amulet"
-end)
+          target:HasTag("event_trigger") or target:HasTag("catchable") or target:HasTag("fire") or target:HasTag("light") or target:HasTag("spider") or
+          target:HasTag("cursed") or target:HasTag("paired") or target:HasTag("bundle") or target:HasTag("heatrock") or target:HasTag("deploykititem") or
+          target:HasTag("boatbuilder") or target:HasTag("singingshell") or target:HasTag("archive_lockbox") or target:HasTag("simplebook") or
+          target:HasTag("donotautopick") ) and target:HasTag("_inventoryitem") and target.prefab ~= "amulet"
+end
 
+AddAction("collect", "PICKUP", CanCollect)
+
+local function IsValidEntity(ent)
+    return ent and ent.Transform and ent:IsValid() and not ent:HasTag("INLIMBO")
+end
+
+local function IsAlive(self)
+    return not self.removed and self.inst:IsValid() and self.inst.components.playercontroller
+        and not self.inst:HasTag("dead") and (not self.action_thread or self.ghost == self.inst:HasTag("playerghost"))
+end
+
+local function StopThread(task)
+    if not task then return end
+    if KillThread then KillThread(task) else KillThreadsWithID(task.id) end
+    if task.SetList then task:SetList(nil) end
+end
 
 local ActionQueuer = Class(function(self, inst)
     self.inst = inst
@@ -307,11 +224,11 @@ local ActionQueuer = Class(function(self, inst)
     self.selection_widget:Hide()
     self.clicked = false
     self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
-    TheInput:AddMoveHandler(function(x, y)
-        self.screen_x, self.screen_y = x, y
-        self.queued_movement = true
-    end)
-    --Maps ent to key and rightclick(true or false) to value
+
+    self.cells = {}
+    self.entries = {}
+    self.mobile = {}
+    self.grid = {}
     self.selected_ents = {}
     self.selection_thread = nil
     self.action_thread = nil
@@ -330,10 +247,6 @@ local ActionQueuer = Class(function(self, inst)
     self.RemoveActionList = RemoveActionList
 end)
 
-local function IsValidEntity(ent)
-    return ent and ent.Transform and ent:IsValid() and not ent:HasTag("INLIMBO")
-end
-
 local function IsHUDEntity()
     local ent = TheInput:GetWorldEntityUnderMouse()
     return ent and ent:HasTag("INLIMBO") or TheInput:GetHUDEntityUnderMouse()
@@ -344,23 +257,17 @@ local function CheckAllowedActions(category, action, target)
     return allowed_action and (allowed_action == true or allowed_action(target))
 end
 
-local function GetWorldPosition(screen_x, screen_y)
-    return Point(TheSim:ProjectScreenPos(screen_x, screen_y))
+local function GetWorldPosition(x, y)
+    local px, py, pz = TheSim:ProjectScreenPos(x, y)
+    if px and pz then return Point(px, py or 0, pz) end
 end
-
--- -- 210127 null: can use TheInput:GetWorldPosition() instead
--- -- 201223 null: function to get the in-game world position under the mouse
--- local function GetWorldPositionUnderMouse()
---     local screen_x, screen_y = TheSim:GetPosition() -- Get player's cursor coordinates (pixels) on display screen
---     return Point(TheSim:ProjectScreenPos(screen_x, screen_y)) -- Convert the screen coordinates into in-game world position
--- end
 
 local function GetDeploySpacing(item)
     for key, spacing in pairs(deploy_spacing) do
         if item.prefab:find(key) or item:HasTag(key) then return spacing end
     end
     local spacing = item.replica.inventoryitem:DeploySpacingRadius()
-    return spacing ~= 0 and spacing or 1
+    return spacing and spacing > 0 and spacing or 1
 end
 
 local function GetDropSpacing(item)
@@ -376,14 +283,10 @@ local function CompareDeploySpacing(item, spacing)
 end
 
 local function GetHeadingDir()
-    local dir = headings[TheCamera.heading]
-    if dir ~= nil then return TheCamera.heading, dir end
-    for heading, dir in pairs(headings) do --diagonal priority
-        local check_angle = heading % 2 ~= 0 and 23 or 22.5
-        if math.abs(TheCamera.heading - heading) < check_angle then
-            return heading, dir
-        end
-    end
+    local heading = (TheCamera.heading or 0) % 360
+    local nearest = math.floor((heading + 22.5) / 45) * 45
+    if heading % 90 == 67.5 then nearest = nearest - 45 end
+    return nearest, headings[nearest]
 end
 
 local function GetAccessibleTilePosition(pos)
@@ -391,7 +294,7 @@ local function GetAccessibleTilePosition(pos)
     for _, offset in pairs(offsets) do
         local offset_pos = offset + pos
         for _, ent in pairs(ent_blockers) do
-            local ent_radius = ent:GetPhysicsRadius(0) + 0.6 --character size + 0.1
+            local ent_radius = ent:GetPhysicsRadius(0) + 0.6
             if offset_pos:DistSq(ent:GetPosition()) < ent_radius * ent_radius then
                 offset_pos = nil
                 break
@@ -402,40 +305,10 @@ local function GetAccessibleTilePosition(pos)
     return nil
 end
 
--- -- 201217 null: added support for snapping Tills to farm tile grid
--- -- Idea from surg's Snapping tills mod: https://steamcommunity.com/sharedfiles/filedetails/?id=2302837868
--- local function GetSnapTillPosition(pos)
---     local tilecenter = _G.Point(_G.TheWorld.Map:GetTileCenterPoint(pos.x, 0, pos.z))
---     local tilepos = _G.Point(tilecenter.x - 2, 0, tilecenter.z - 2)
---     local cx, cz
-
---     -- 201221 null: added support for snapping Tills to different farm tile grids
---     if farm_grid == "3x3" then
---         cx = math.floor((pos.x - tilepos.x) / 1.333) -- 4/3, 3 sections per tile row
---         cz = math.floor((pos.z - tilepos.z) / 1.333)
---         pos.x, pos.z = tilepos.x + ((cx * 1.333) + 0.665), tilepos.z + ((cz * 1.333) + 0.665) -- spacing = 1.333, offset = 0.665
---     elseif farm_grid == "4x4" then
---         cx = math.floor(pos.x - tilepos.x) -- 4/4, 4 sections per tile row
---         cz = math.floor(pos.z - tilepos.z)
---         pos.x, pos.z = tilepos.x + (cx * 1.333), tilepos.z + (cz * 1.333) -- spacing = 1.333, offset = 0
---         -- pos.x, pos.z = tilepos.x + ((cx * 1.26) + 0.11), tilepos.z + ((cz * 1.26) + 0.11) -- spacing = 1.333, offset = 0.665
---     end
-
---     -- 201220 null: Check if snapped pos already Tilled
---     for _,ent in pairs(TheSim:FindEntities(pos.x, 0, pos.z, 0.005, {"soil"})) do
---         if not ent:HasTag("NOCLICK") then return nil end -- Skip Tilling this position
---     end
-
---     return pos
--- end
--- -- 210116 null: not needed anymore, due to setting up correct starting values for farm grids
-
--- 210127 null: added support for changing between regular snaking or double snaking deployment
 function ActionQueuer:SetDoubleSnake(bool)
     double_snake = bool
 end
 
--- 201221 null: added support for changing Snapped farm Till grid
 function ActionQueuer:SetFarmGrid(type)
     farm_grid = type
 end
@@ -444,20 +317,90 @@ function ActionQueuer:SetToothTrapSpacing(num)
     deploy_spacing.trap = num
 end
 
-function ActionQueuer:Wait(action, target)
-    local current_time = GetTime()
-    if action and CheckAllowedActions("noworkdelay", action, target) then
-        repeat
-            Sleep(self.action_delay)
-        until not (self.inst.sg and self.inst.sg:HasStateTag("moving")) and not self.inst:HasTag("moving")
-    else
-        Sleep(self.work_delay)
-        repeat
-            Sleep(self.action_delay)
-        until not (self.inst.sg and self.inst.sg:HasStateTag("moving")) and not self.inst:HasTag("moving")
-              and self.inst:HasTag("idle") and not (self.inst.components.playercontroller and self.inst.components.playercontroller:IsDoingOrWorking())
+local function SuppressPlacer(self, ent)
+    local placer = ent and ent.components and ent.components.placer
+    if placer and not placer.disabled then
+        self.placers[placer] = {value = placer.disabled}
+        placer.disabled = true
     end
-    DebugPrint("Time waited:", GetTime() - current_time)
+end
+
+function ActionQueuer:BeginJob(fn)
+    if self.action_thread or not IsAlive(self) then return false end
+    self.ghost = self.inst:HasTag("playerghost")
+    self.placers = {}
+    self.failed = setmetatable({}, {__mode = "k"})
+    self.budget = 0
+    self.stalled = false
+    local controller = self.inst.components.playercontroller
+    SuppressPlacer(self, controller.placer)
+    SuppressPlacer(self, controller.deployplacer)
+    self.action_thread = StartThread(function()
+        if IsAlive(self) then
+            self.inst:ClearBufferedAction()
+            fn()
+        end
+        self:FinishJob()
+    end, action_thread_id)
+    return true
+end
+
+function ActionQueuer:FinishJob()
+    local interrupted = not IsAlive(self)
+    self.action_thread = nil
+    self.auto_fishing = false
+    self.failed, self.last_pickup_scan = nil, nil
+    if self.beaver_hold then self:SetBeaverHold(nil) end
+    if self.placers then
+        for placer, previous in pairs(self.placers) do
+            if placer.disabled == true then placer.disabled = previous.value end
+        end
+        self.placers = nil
+    end
+    if self.stalled or interrupted then self:ClearSelectedEntities() end
+    self.stalled = false
+end
+
+function ActionQueuer:Step(cost)
+    self.budget = (self.budget or 0) + cost
+    if self.budget >= 64 then
+        self.budget = 0
+        Sleep(FRAMES)
+    end
+    return not self.stalled and IsAlive(self)
+end
+
+local function Moving(inst)
+    return (inst.sg and inst.sg:HasStateTag("moving")) or inst:HasTag("moving")
+end
+
+local function Busy(inst)
+    local pc = inst.components.playercontroller
+    return not inst:HasTag("idle") or (pc and pc:IsDoingOrWorking())
+end
+
+function ActionQueuer:Wait(action, target)
+    local fast = action and CheckAllowedActions("noworkdelay", action, target)
+    self.budget = 0
+    self.work_seen = false
+    if not fast then Sleep(self.work_delay) end
+    local start = GetTime()
+    local deadline = start + 120
+    local pos
+    repeat
+        Sleep(self.action_delay)
+        if not IsAlive(self) then self.stalled = true return false end
+        local moving = Moving(self.inst)
+        local busy = Busy(self.inst)
+        if not moving and busy then self.work_seen = true end
+        if not moving and (fast or not busy) then return true end
+        if moving then
+            local now = self.inst:GetPosition()
+            if not pos or pos:DistSq(now) > 0.25 then pos, start = now, GetTime() end
+        end
+    until GetTime() - start >= 15 or GetTime() >= deadline
+    self.stalled = true
+    return false
 end
 
 function ActionQueuer:GetAction(target, rightclick, pos)
@@ -508,17 +451,25 @@ function ActionQueuer:SendAction(act, rightclick, target)
     local beaver_hold = self.inst:HasTag("beaver") and beaver_work[act.action] and
         ((act.action == ACTIONS.HAMMER or (act.action == ACTIONS.DIG and target and target:HasTag("sign"))) and CONTROL_SECONDARY or CONTROL_PRIMARY) or nil
     self:SetBeaverHold(beaver_hold)
+
+    if target then
+        if act.action == ACTIONS.STORE and racks[target.prefab] then
+            target._aq_rummage_until = GetTime() + 1.5
+        elseif act.action == ACTIONS.ADDCOMPOSTABLE and target.prefab == "compostingbin" then
+            target._aq_pick_until = GetTime() + 1.5
+        end
+    end
     if playercontroller.ismastersim then
         self.inst.components.combat:SetTarget(nil)
         playercontroller:DoAction(act)
         return
     end
     local pos = act:GetActionPoint() or self.inst:GetPosition()
-    local controlmods = 10 --force stack and force attack
+    local controlmods = 10
     local left_released = beaver_hold ~= CONTROL_PRIMARY or nil
     local right_released = beaver_hold ~= CONTROL_SECONDARY or nil
 
-    if act.action == ACTIONS.STORE and target and target.replica.container then
+    if act.action == ACTIONS.STORE and target and racks[target.prefab] and target.replica.container then
         local container = target.replica.container
         for i = 1, container:GetNumSlots() do
             local item = container:GetItemInSlot(i)
@@ -529,7 +480,7 @@ function ActionQueuer:SendAction(act, rightclick, target)
         end
     end
 
-    if act.action == ACTIONS.RUMMAGE and target and target.replica.container then
+    if act.action == ACTIONS.RUMMAGE and target and racks[target.prefab] and target.replica.container then
         local container = target.replica.container
         for i = 1, container:GetNumSlots() do
             local item = container:GetItemInSlot(i)
@@ -559,8 +510,9 @@ function ActionQueuer:SendAction(act, rightclick, target)
 end
 
 function ActionQueuer:SendActionAndWait(act, rightclick, target)
+    if self.stalled or not IsAlive(self) or (target and not IsValidEntity(target)) then return false end
     self:SendAction(act, rightclick, target)
-    self:Wait(act.action, target)
+    return self:Wait(act.action, target)
 end
 
 function ActionQueuer:SetSelectionColor(r, g, b, a)
@@ -570,72 +522,110 @@ function ActionQueuer:SetSelectionColor(r, g, b, a)
     self.color.z = b * 0.5
 end
 
-function ActionQueuer:SelectionBox(rightclick)
-    local previous_ents = {}
-    local started_selection = false
-    local start_x, start_y = self.screen_x, self.screen_y
-    self.update_selection = function()
-        if not started_selection then
-            if math.abs(start_x - self.screen_x) + math.abs(start_y - self.screen_y) < 32 then
-                return
-            end
-            started_selection = true
+local function ReadBox(self, x, y)
+    local sx, sy = self.start_x, self.start_y
+    if x == self.screen_x and y == self.screen_y then return end
+    self.screen_x, self.screen_y = x, y
+    if not self.dragging and math.abs(sx - x) + math.abs(sy - y) < 32 then return end
+    self.dragging = true
+    local left, right = math.min(sx, x), math.max(sx, x)
+    local bottom, top = math.min(sy, y), math.max(sy, y)
+    self.selection_widget:SetPosition((left + right) / 2, (bottom + top) / 2)
+    self.selection_widget:SetSize(right - left + 2, top - bottom + 2)
+    self.selection_widget:Show()
+    self.TL, self.TR = GetWorldPosition(left, top), GetWorldPosition(right, top)
+    self.BL, self.BR = GetWorldPosition(left, bottom), GetWorldPosition(right, bottom)
+    self.box_dirty = true
+end
+
+local function ScanBox(self, rightclick, final)
+    self.box_dirty = false
+    self.moved_during_scan = false
+    local a, b, c, d = self.TL, self.TR, self.BR, self.BL
+    if not (a and b and c and d) then
+        self.TL = nil
+        for ent, marker in pairs(self.drag_seen) do
+            if marker > 0 then self:DeselectEntity(ent) end
+            self.drag_seen[ent] = nil
         end
-        local xmin, xmax = start_x, self.screen_x
-        if xmax < xmin then
-            xmin, xmax = xmax, xmin
-        end
-        local ymin, ymax = start_y, self.screen_y
-        if ymax < ymin then
-            ymin, ymax = ymax, ymin
-        end
-        self.selection_widget:SetPosition((xmin + xmax) / 2, (ymin + ymax) / 2)
-        self.selection_widget:SetSize(xmax - xmin + 2, ymax - ymin + 2)
-        self.selection_widget:Show()
-        self.TL, self.BL, self.TR, self.BR = GetWorldPosition(xmin, ymax), GetWorldPosition(xmin, ymin), GetWorldPosition(xmax, ymax), GetWorldPosition(xmax, ymin)
-        --self.TL, self.BL, self.TR, self.BR = GetWorldPosition(xmin, ymin), GetWorldPosition(xmin, ymax), GetWorldPosition(xmax, ymin), GetWorldPosition(xmax, ymax)
-        local center = GetWorldPosition((xmin + xmax) / 2, (ymin + ymax) / 2)
-        local range = math.sqrt(math.max(center:DistSq(self.TL), center:DistSq(self.BL), center:DistSq(self.TR), center:DistSq(self.BR)))
-        local IsBounded = GeoUtil.NewQuadrilateralTester(self.TL, self.TR, self.BR, self.BL)
-        local current_ents = {}
-        for _, ent in pairs(TheSim:FindEntities(center.x, 0, center.z, range, nil, unselectable_tags)) do
-            if IsValidEntity(ent) then
-                local pos = ent:GetPosition()
-                if IsBounded(pos) then
-                    if not self:IsSelectedEntity(ent) and not previous_ents[ent] then
-                        local act, rightclick_ = self:GetAction(ent, rightclick, pos)
-                        if act then self:SelectEntity(ent, rightclick_) end
+        return
+    end
+    local x, z = (a.x+b.x+c.x+d.x)*0.25, (a.z+b.z+c.z+d.z)*0.25
+    local center = Point(x, 0, z)
+    local radius = math.sqrt(math.max(center:DistSq(a), center:DistSq(b), center:DistSq(c), center:DistSq(d)))
+    local seen = self.drag_seen
+    self.pass = self.pass + 1
+    local pass = self.pass
+    if self.start_x ~= self.screen_x and self.start_y ~= self.screen_y then
+        local fallback = not GeoUtil.ContainsXZ and GeoUtil.NewQuadrilateralTester(a, b, c, d)
+        local list = TheSim:FindEntities(x, 0, z, radius, nil, unselectable_tags)
+        for i, ent in ipairs(list) do
+            if i % 192 == 0 then
+                if not final then self.box_dirty = true end
+                Sleep(FRAMES)
+                if not IsAlive(self) then return end
+                if not final then
+                    local mx, my = TheSim:GetPosition()
+                    self.box_dirty = self.moved_during_scan
+                    if mx ~= self.screen_x or my ~= self.screen_y then
+                        self.moved_during_scan = true
+                        ReadBox(self, mx, my)
                     end
-                    current_ents[ent] = true
+                end
+            end
+            if IsValidEntity(ent) then
+                local px, _, pz = ent.Transform:GetWorldPosition()
+                if (fallback and fallback(Point(px, 0, pz))) or (not fallback and GeoUtil.ContainsXZ(a, b, c, d, px, pz)) then
+                    local marker = seen[ent]
+                    if marker then
+                        seen[ent] = marker > 0 and pass or -pass
+                    elseif not self:IsSelectedEntity(ent) then
+                        local act, button = self:GetAction(ent, rightclick, Point(px, 0, pz))
+                        if act then self:SelectEntity(ent, button, px, pz) end
+                        seen[ent] = act and pass or -pass
+                    end
                 end
             end
         end
-        for ent in pairs(previous_ents) do
-            if not current_ents[ent] then
-                self:DeselectEntity(ent)
+    end
+    local removed = 0
+    for ent, marker in pairs(seen) do
+        if math.abs(marker) ~= pass then
+            if marker > 0 then self:DeselectEntity(ent) end
+            seen[ent] = nil
+            removed = removed + 1
+            if removed % 192 == 0 then
+                if not final then self.box_dirty = true end
+                Sleep(FRAMES)
+                if not IsAlive(self) then return end
             end
         end
-        previous_ents = current_ents
     end
+end
+
+function ActionQueuer:SelectionBox(rightclick)
+    self.start_x, self.start_y = TheSim:GetPosition()
+    self.screen_x, self.screen_y = self.start_x, self.start_y
+    self.drag_seen, self.pass = {}, 0
+    self.drag_button = rightclick
     self.selection_thread = StartThread(function()
-        while self.inst:IsValid() do
-            if self.queued_movement then
-                self.update_selection()
-                self.queued_movement = false
+        local next_scan = 0
+        while self.inst:IsValid() and self.clicked do
+            ReadBox(self, TheSim:GetPosition())
+            if self.box_dirty and GetTime() >= next_scan then
+                ScanBox(self, rightclick, false)
+                next_scan = GetTime() + FRAMES * 3
             end
             Sleep(FRAMES)
         end
-        self:ClearSelectionThread()
     end, selection_thread_id)
 end
 
--- 210705 null: added support for other mods to add their own CherryPick conditions
--- Requested by Tony for compatibility with Lazy Controls mod (https://steamcommunity.com/sharedfiles/filedetails/?id=2111412487)
-function ActionQueuer:AddModCherryPickFn(fn) -- Allows other mods to add their own CherryPick functions to check custom conditions
+function ActionQueuer:AddModCherryPickFn(fn)
     table.insert(mod_cherrypick_fns, fn)
 end
 
-function ActionQueuer:CanModCherryPick(ent) -- Check other mods' CherryPick conditions, if mod can CherryPick the ent, return true
+function ActionQueuer:CanModCherryPick(ent)
     if next(mod_cherrypick_fns) == nil then return false end
     for _, v in ipairs(mod_cherrypick_fns) do
         if type(v) == "function" and v(ent) then
@@ -645,83 +635,46 @@ function ActionQueuer:CanModCherryPick(ent) -- Check other mods' CherryPick cond
     return false
 end
 
+local tall_trees = {evergreen=true, evergreen_sparse=true, deciduoustree=true, moon_tree=true, twiggytree=true, palmconetree=true}
+
+local function MatchStage(ent, action)
+    local anim = ent.AnimState
+    if not anim then return end
+    if ent.prefab == "rock_avocado_bush" and (action == ACTIONS.PICK or action == ACTIONS.SCYTHE) then
+        return anim:IsCurrentAnimation("idle3") and "idle3" or "idle4"
+    elseif tall_trees[ent.prefab] and action == ACTIONS.CHOP then
+        if anim:IsCurrentAnimation("sway1_loop_tall") or anim:IsCurrentAnimation("sway2_loop_tall") then return "tall" end
+    elseif ent.prefab == "marbleshrub" and action == ACTIONS.MINE and anim:IsCurrentAnimation("idle_tall") then
+        return "idle_tall"
+    end
+end
+
 function ActionQueuer:CherryPick(rightclick)
-    local current_time = GetTime()
-    if current_time - self.last_click.time < self.double_click_speed and self.last_click.prefab then
-        local x, y, z = self.last_click.pos:Get()
-
-        -- 210213 null: support for differentiating Stone Fruit Bushes in Pick (idle3) vs Crumble (idle4) state (blizstorm)
-        if self.last_click.prefab == "rock_avocado_bush" and
-        (self.last_click.action == ACTIONS.PICK or self.last_click.action == ACTIONS.SCYTHE) then
-	local AnimstatePick = self.last_click.AnimState:IsCurrentAnimation("idle3") and "idle3" or "idle4"
-	for _, ent in pairs(TheSim:FindEntities(x, 0, z, self.double_click_range, nil, unselectable_tags)) do
-		if ent.prefab == "rock_avocado_bush" and ent.AnimState:IsCurrentAnimation(AnimstatePick) then
-                    		self:SelectEntity(ent, rightclick)
-		end
-            end
-        
-        -- 210315 null: support for isolating chopping of lvl 3 trees (blizstorm / Tranoze)
-        elseif (self.last_click.prefab == "evergreen" or
-                self.last_click.prefab == "evergreen_sparse" or 
-                self.last_click.prefab == "deciduoustree" or
-                self.last_click.prefab == "moon_tree" or
-                self.last_click.prefab == "twiggytree" or
-                self.last_click.prefab == "palmconetree") and
-                self.last_click.action == ACTIONS.CHOP and 
-               (self.last_click.AnimState:IsCurrentAnimation("sway1_loop_tall") or -- Only check for lvl3/tall trees
-                self.last_click.AnimState:IsCurrentAnimation("sway2_loop_tall")) then 
-                -- Only check for lvl3/tall trees. Otherwise default to original CherryPick code.
-                -- Double Click on Tall trees only CHOPs the Tall trees. 
-                -- Double Click on any other size tree CHOPs trees of all sizes (including Tall trees).
-            for _, ent in pairs(TheSim:FindEntities(x, 0, z, self.double_click_range, nil, unselectable_tags)) do
-                if ent.prefab == self.last_click.prefab and 
-                  (ent.AnimState:IsCurrentAnimation("sway1_loop_tall") or 
-                   ent.AnimState:IsCurrentAnimation("sway2_loop_tall")) then
-                    self:SelectEntity(ent, false)
-                end
-            end
-        
-        -- 210322 null: support for isolating mining of lvl 3 marble trees
-        elseif self.last_click.prefab == "marbleshrub" and 
-               self.last_click.action == ACTIONS.MINE and 
-               self.last_click.AnimState:IsCurrentAnimation("idle_tall") then -- Only check for lvl3/tall marble trees
-            for _, ent in pairs(TheSim:FindEntities(x, 0, z, self.double_click_range, nil, unselectable_tags)) do
-                if ent.prefab == self.last_click.prefab and ent.AnimState:IsCurrentAnimation("idle_tall") then
-                    self:SelectEntity(ent, false)
-                end
-            end
-
-        else
-            -- 210705 null: added support for other mods to add their own CherryPick conditions
-            for _, ent in pairs(TheSim:FindEntities(x, 0, z, self.double_click_range, nil, unselectable_tags)) do
-                if (ent.prefab == self.last_click.prefab -- Original CherryPick condition
-                    or self:CanModCherryPick(ent)) -- 210705 null: Other mods' CherryPick conditions (if true, select the ent)
-                    and IsValidEntity(ent) and not self:IsSelectedEntity(ent) then
-                    local act, rightclick_ = self:GetAction(ent, rightclick)
-                    if act and act.action == self.last_click.action then
-                        self:SelectEntity(ent, rightclick_)
+    local now, last = GetTime(), self.last_click
+    if last.prefab and now - last.time < self.double_click_speed and last.button == rightclick then
+        self.last_click = {time = 0}
+        local list = TheSim:FindEntities(last.pos.x, 0, last.pos.z, self.double_click_range, nil, unselectable_tags)
+        for _, ent in ipairs(list) do
+            if IsValidEntity(ent) and not self:IsSelectedEntity(ent) then
+                if last.stage then
+                    if ent.prefab == last.prefab and MatchStage(ent, last.action) == last.stage then
+                        self:SelectEntity(ent, last.resolved)
                     end
+                elseif ent.prefab == last.prefab or self:CanModCherryPick(ent) then
+                    local act, button = self:GetAction(ent, rightclick)
+                    if act and act.action == last.action then self:SelectEntity(ent, button) end
                 end
             end
-
         end
-
-        self.last_click.prefab = nil
         return
     end
     for _, ent in ipairs(TheInput:GetAllEntitiesUnderMouse()) do
         if IsValidEntity(ent) then
-            local act, rightclick_ = self:GetAction(ent, rightclick)
+            local act, button = self:GetAction(ent, rightclick)
             if act then
-                self:ToggleEntitySelection(ent, rightclick_)
-
-                -- -- Original CherryPick code
-                -- self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action, time = current_time}
-
-                -- 210213 null: save AnimState to support Stone Fruit Bush Pick (idle3) vs Crumble (idle4) state (blizstorm)
-                self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action, 
-                                   time = current_time, AnimState = ent.AnimState}
-
+                self:ToggleEntitySelection(ent, button)
+                self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action,
+                    time = now, stage = MatchStage(ent, act.action), button = rightclick, resolved = button}
                 break
             end
         end
@@ -737,101 +690,127 @@ function ActionQueuer:OnDown(rightclick)
     end
 end
 
+local function FinishInput(self, rightclick)
+    self.selection_thread = nil
+    self.drag_seen = nil
+    if IsAlive(self) then self:RunSelection(rightclick) end
+    self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
+    self.dragging, self.box_dirty = false, false
+end
+
 function ActionQueuer:OnUp(rightclick)
+    if not self.clicked then return end
+    self.clicked = false
+    self.inst.components.playercontroller:ClearActionHold()
+    StopThread(self.selection_thread)
+    self.selection_thread = nil
+    ReadBox(self, TheSim:GetPosition())
+    self.selection_widget:Hide()
+    if self.dragging then self.last_click = {time = 0} end
+    if self.box_dirty then
+        local item = self:GetActiveItem()
+        local hand = self:GetEquippedItemInHand()
+        local recipe = self.inst.components.playercontroller.placer_recipe
+        self.selection_thread = StartThread(function()
+            ScanBox(self, rightclick, true)
+            if not IsAlive(self) or (not self.action_thread and (self:GetActiveItem() ~= item
+                or self:GetEquippedItemInHand() ~= hand or self.inst.components.playercontroller.placer_recipe ~= recipe)) then
+                self.selection_thread = nil
+                self:ClearSelectionThread()
+                if not self.action_thread then self:ClearSelectedEntities() end
+                return
+            end
+            FinishInput(self, rightclick)
+        end, selection_thread_id)
+    else
+        FinishInput(self, rightclick)
+    end
+end
 
-    -- 210702 null: fix for Klei's mouse queue bug, clear Klei's own action queue
-    ThePlayer.components.playercontroller:ClearActionHold()
-    
-    self:ClearSelectionThread()
-    if self.clicked then
-        self.clicked = false
-        if self.action_thread then return end
-        if self:IsWalkButtonDown() then
-            self:ClearSelectedEntities()
-        elseif next(self.selected_ents) then
-            self:ApplyToSelection()
-        elseif rightclick then
-            local active_item = self:GetActiveItem()
-            if active_item then
-                if easy_stack[active_item.prefab] then
-                    local ent = TheInput:GetWorldEntityUnderMouse()
-                    if ent and ent:HasTag(easy_stack[active_item.prefab]) then
-                        local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, ent:GetPosition())
-                        self:SendAction(act, true)
-                        return
-                    end
-                end
-
-                -- 201224 null: added basic support for Fertilizing of farming tiles
-                if active_item:HasTag("fertilizer") then
-                    -- local pos = GetWorldPositionUnderMouse() -- Tiles aren't entities, so try getting pos under mouse cursor
-                    local pos = TheInput:GetWorldPosition() -- 210127 null: Tiles aren't entities, so get pos under mouse cursor
-                    if pos and TheWorld.Map:IsFarmableSoilAtPoint(pos.x, 0, pos.z) then -- This might not be best way to do this
-                        self:FertilizeTile(pos, active_item) -- Fertilize a single tile multiple times
-                    else
-                        self:DeployToSelection(self.FertilizeAtPoint, 4, active_item) -- Fertilize multiple tiles
-                    end
+function ActionQueuer:RunSelection(rightclick)
+    if self.action_thread then return end
+    if self:IsWalkButtonDown() then
+        self:ClearSelectedEntities()
+    elseif next(self.selected_ents) then
+        self:ApplyToSelection()
+    elseif rightclick then
+        local active_item = self:GetActiveItem()
+        if active_item then
+            if not self.dragging and easy_stack[active_item.prefab] then
+                local ent = TheInput:GetWorldEntityUnderMouse()
+                if ent and ent:HasTag(easy_stack[active_item.prefab]) then
+                    local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, ent:GetPosition())
+                    self:SendAction(act, true)
                     return
                 end
+            end
 
-                -- 210103 null: added basic support for Wormwood planting
-                if ThePlayer:HasTag("plantkin") and active_item:HasTag("deployedfarmplant") then
-                    if not self.TL then return end
-                    local cx, cz = (self.TL.x + self.BR.x) / 2, (self.TR.z + self.BL.z) / 2 -- Get SelectionBox() center coords
-                    if (cx and cz) and TheWorld.Map:IsFarmableSoilAtPoint(cx, 0, cz) then -- if center = soil tile
-                        self:DeployToSelection(self.WormwoodPlantAtPoint, farm_spacing, active_item) -- Snap to farm grid
-                    else
-                        self:DeployToSelection(self.DeployActiveItem, farm_spacing, active_item) -- Plant normally
-                    end
-                    return
-                end
-
-                if active_item.replica.inventoryitem:IsDeployable(self.inst) then
-                    self:DeployToSelection(self.DeployActiveItem, GetDeploySpacing(active_item), active_item)
+            if active_item:HasTag("fertilizer") then
+                local pos = TheInput:GetWorldPosition()
+                if not self.dragging and pos and TheWorld.Map:IsFarmableSoilAtPoint(pos.x, 0, pos.z) then
+                    self:FertilizeTile(pos, active_item)
                 else
-                    self:DeployToSelection(self.DropActiveItem, GetDropSpacing(active_item), active_item)
+                    self:DeployToSelection(self.FertilizeAtPoint, 4, active_item)
                 end
                 return
             end
-            local equip_item = self:GetEquippedItemInHand()
-            if equip_item and (equip_item.prefab == "pitchfork" or equip_item.prefab == "goldenpitchfork") then
-                self:DeployToSelection(self.TerraformAtPoint, 4, equip_item)
-            
-            -- 210107 null: added support for Watering of farming tiles (single tile until full or multiple tiles once each)
-            elseif equip_item and (equip_item.prefab == "wateringcan" or equip_item.prefab == "premiumwateringcan") then
 
-                -- 210202 null: first check if selection box is being used
-                if not self.TL or (math.abs(self.TL.x - self.BR.x) + math.abs(self.TR.z - self.BL.z) < 1) then -- if single click
-                    local pos = TheInput:GetWorldPosition() -- 210127 null: Tiles aren't entities, so get pos under mouse cursor
-                    if pos and TheWorld.Map:IsFarmableSoilAtPoint(pos.x, 0, pos.z) then
-                        self:WaterTile(pos, equip_item) -- 210107 null: Water a single tile until full moisture
-                    end
-                else -- if selection box
-                    self:DeployToSelection(self.WaterAtPoint, 4, equip_item) -- 201217 null: Water multiple tiles
+            if ThePlayer:HasTag("plantkin") and active_item:HasTag("deployedfarmplant") then
+                if not self.TL then return end
+                local cx, cz = (self.TL.x + self.BR.x) / 2, (self.TR.z + self.BL.z) / 2
+                if (cx and cz) and TheWorld.Map:IsFarmableSoilAtPoint(cx, 0, cz) then
+                    self:DeployToSelection(self.WormwoodPlantAtPoint, farm_spacing, active_item)
+                else
+                    self:DeployToSelection(self.DeployActiveItem, farm_spacing, active_item)
                 end
-            elseif equip_item and (equip_item.prefab == "farm_hoe" or equip_item.prefab == "golden_farm_hoe" or
-			    equip_item.prefab == "shovel_lunarplant" or equip_item.prefab == "fumarole_farm_hoe") then
-                self:DeployToSelection(self.TillAtPoint, farm_spacing, equip_item)
+                return
             end
-        elseif self.inst.components.playercontroller.placer then
-            local playercontroller = self.inst.components.playercontroller
-            local recipe = playercontroller.placer_recipe
-            local rotation = playercontroller.placer:GetRotation()
-            local skin = playercontroller.placer_recipe_skin
-            local builder = self.inst.replica.builder
-            local spacing = recipe.min_spacing > 2 and 4 or 2
-            self:DeployToSelection(function(self, pos, item)
-                if not builder:IsBuildBuffered(recipe.name) then
-                    if not builder:CanBuild(recipe.name) then return false end
-                    builder:BufferBuild(recipe.name)
-                end
-                if builder:CanBuildAtPoint(pos, recipe, rotation) then
-                    builder:MakeRecipeAtPoint(recipe, pos, rotation, skin)
-                    self:Wait()
-                end
-                return true
-            end, spacing)
+
+            if not active_item.replica.inventoryitem then return end
+            if active_item.replica.inventoryitem:IsDeployable(self.inst) then
+                self:DeployToSelection(self.DeployActiveItem, GetDeploySpacing(active_item), active_item)
+            else
+                self:DeployToSelection(self.DropActiveItem, GetDropSpacing(active_item), active_item)
+            end
+            return
         end
+        local equip_item = self:GetEquippedItemInHand()
+        if equip_item and (equip_item.prefab == "pitchfork" or equip_item.prefab == "goldenpitchfork") then
+            self:DeployToSelection(self.TerraformAtPoint, 4, equip_item)
+
+        elseif equip_item and (equip_item.prefab == "wateringcan" or equip_item.prefab == "premiumwateringcan") then
+
+            if not self.dragging then
+                local pos = TheInput:GetWorldPosition()
+                if pos and TheWorld.Map:IsFarmableSoilAtPoint(pos.x, 0, pos.z) then
+                    self:WaterTile(pos, equip_item)
+                end
+            else
+                self:DeployToSelection(self.WaterAtPoint, 4, equip_item)
+            end
+        elseif equip_item and (equip_item.prefab == "farm_hoe" or equip_item.prefab == "golden_farm_hoe" or
+                equip_item.prefab == "shovel_lunarplant" or equip_item.prefab == "fumarole_farm_hoe") then
+            self:DeployToSelection(self.TillAtPoint, farm_spacing, equip_item)
+        end
+    elseif self.inst.components.playercontroller.placer then
+        local playercontroller = self.inst.components.playercontroller
+        local recipe = playercontroller.placer_recipe
+        local rotation = playercontroller.placer:GetRotation()
+        local skin = playercontroller.placer_recipe_skin
+        local builder = self.inst.replica.builder
+        if not recipe or not builder then return end
+        local spacing = (recipe.min_spacing or 0) > 2 and 4 or 2
+        self:DeployToSelection(function(self, pos, item)
+            if not builder:IsBuildBuffered(recipe.name) then
+                if not builder:CanBuild(recipe.name) then return false end
+                builder:BufferBuild(recipe.name)
+            end
+            if builder:CanBuildAtPoint(pos, recipe, rotation) then
+                builder:MakeRecipeAtPoint(recipe, pos, rotation, skin)
+                return self:Wait()
+            end
+            return true
+        end, spacing)
     end
 end
 
@@ -847,147 +826,188 @@ function ActionQueuer:GetEquippedItemInHand()
     return self.inst.replica.inventory:GetEquippedItem(EQUIPSLOTS.HANDS)
 end
 
-function ActionQueuer:GetNewActiveItem(prefab)
-    local inventory = self.inst.replica.inventory
-    local body_item = inventory:GetEquippedItem(EQUIPSLOTS.BODY)
-    local backpack = body_item and body_item.replica.container
-    for _, inv in pairs(backpack and {inventory, backpack} or {inventory}) do
-        for slot, item in pairs(inv:GetItems()) do
+local function FindReplacement(self, prefab, equip)
+    local inv = self.inst.replica.inventory
+    local body = inv:GetEquippedItem(EQUIPSLOTS.BODY)
+    local bag = body and body.replica.container
+    for i = 1, bag and 2 or 1 do
+        local source = i == 1 and inv or bag
+        for slot, item in pairs(source:GetItems()) do
             if item and item.prefab == prefab then
-                inv:TakeActiveItemFromAllOfSlot(slot)
+                if equip then inv:UseItemFromInvTile(item) else source:TakeActiveItemFromAllOfSlot(slot) end
                 return item
             end
         end
     end
+end
+
+function ActionQueuer:GetNewActiveItem(prefab)
+    return FindReplacement(self, prefab, false)
 end
 
 function ActionQueuer:GetNewEquippedItemInHand(prefab)
-    local inventory = self.inst.replica.inventory
-    local body_item = inventory:GetEquippedItem(EQUIPSLOTS.BODY)
-    local backpack = body_item and body_item.replica.container
-    for _, inv in pairs(backpack and {inventory, backpack} or {inventory}) do
-        for slot, item in pairs(inv:GetItems()) do
-            if item and item.prefab == prefab then
-                inventory:UseItemFromInvTile(item)
-                return item
-            end
-        end
-    end
+    return FindReplacement(self, prefab, true)
+end
+
+local function ActiveOrRefill(self, prefab)
+    local item = self:GetActiveItem() or self:GetNewActiveItem(prefab)
+    return item and item.prefab == prefab and item or nil
+end
+
+local function Stack(item)
+    local stack = item and item.replica and item.replica.stackable
+    return stack and stack:StackSize() or (item and 1 or 0)
 end
 
 function ActionQueuer:DeployActiveItem(pos, item)
-    local active_item = self:GetActiveItem() or self:GetNewActiveItem(item.prefab)
-    if not active_item then return false end
-    local inventoryitem = active_item.replica.inventoryitem
-    if inventoryitem and inventoryitem:CanDeploy(pos, nil, self.inst) then
-        local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, pos)
-        local playercontroller = self.inst.components.playercontroller
-        if playercontroller.deployplacer then
-            act.rotation = playercontroller.deployplacer.Transform:GetRotation()
-        end
-        self:SendActionAndWait(act, true)
-        if not playercontroller.ismastersim and not CompareDeploySpacing(active_item, DEPLOYSPACING.NONE) then
-            while inventoryitem and inventoryitem:CanDeploy(pos, nil, self.inst) do
-                Sleep(self.action_delay)
-                if self.inst:HasTag("idle") then
-                    self:SendActionAndWait(act, true)
-                end
-            end
-        end
+    local active = ActiveOrRefill(self, item.prefab)
+    if not active then return false end
+    local inv = active.replica.inventoryitem
+    local pc = self.inst.components.playercontroller
+    if not inv or not inv:CanDeploy(pos, nil, self.inst) then return true end
+    local count = Stack(active)
+    local once = pc.ismastersim or CompareDeploySpacing(active, DEPLOYSPACING.NONE)
+    for attempt = 1, 4 do
+        local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active, pos)
+        if pc.deployplacer then act.rotation = pc.deployplacer.Transform:GetRotation() end
+        if not self:SendActionAndWait(act, true) then return false end
+        if once then break end
+        Sleep(self.action_delay)
+        if self:GetActiveItem() ~= active or Stack(active) < count or not inv:CanDeploy(pos, nil, self.inst) then break end
     end
     return true
 end
 
 function ActionQueuer:DropActiveItem(pos, item)
-    local active_item = self:GetActiveItem() or self:GetNewActiveItem(item.prefab)
+    local active_item = ActiveOrRefill(self, item.prefab)
     if not active_item then return false end
     if #TheSim:FindEntities(pos.x, 0, pos.z, 0.1, nil, unselectable_tags) == 0 then
         local act = BufferedAction(self.inst, nil, ACTIONS.DROP, active_item, pos)
         act.options.wholestack = false
-        self:SendActionAndWait(act, false)
+        return self:SendActionAndWait(act, false)
     end
     return true
 end
 
--- 201217 null: added support for Watering of farming tiles
-function ActionQueuer:WaterAtPoint(pos, item)
-    local x, y, z = pos:Get()
-    if not self:GetEquippedItemInHand() then return false end
-    if TheWorld.Map:IsFarmableSoilAtPoint(x, y, z) then
-        local act = BufferedAction(self.inst, nil, ACTIONS.POUR_WATER_GROUNDTILE, item, pos)
-        self:SendActionAndWait(act, true)
-    end
-    return true
+function ActionQueuer:WaterAtPoint(pos, item, single)
+    if self:GetEquippedItemInHand() ~= item then return false end
+    if not TheWorld.Map:IsFarmableSoilAtPoint(pos:Get()) then return not single end
+    return self:SendActionAndWait(BufferedAction(self.inst, nil, ACTIONS.POUR_WATER_GROUNDTILE, item, pos), true)
 end
 
--- 201217 null: added support for Tilling of farming tiles
 function ActionQueuer:TillAtPoint(pos, item)
-    local x, y, z = pos:Get()
-    if not self:GetEquippedItemInHand() then return false end
-    if TheWorld.Map:CanTillSoilAtPoint(x, y, z) then -- 201221 null: Fix for when objects block Tilling
-        local act = BufferedAction(self.inst, nil, ACTIONS.TILL, item, pos)
-        self:SendActionAndWait(act, false) -- false = RPC.LeftClick, avoids Geometric Placement mod's RPC.RightClick snap overrides
-    end
+    if self:GetEquippedItemInHand() ~= item then return false end
+    if not TheWorld.Map:CanTillSoilAtPoint(pos:Get()) then return true end
+    return self:SendActionAndWait(BufferedAction(self.inst, nil, ACTIONS.TILL, item, pos), false)
+end
+
+function ActionQueuer:FertilizeAtPoint(pos, item, single)
+    if self:GetActiveItem() ~= item then return false end
+    if not TheWorld.Map:IsFarmableSoilAtPoint(pos:Get()) then return not single end
+    local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY_TILEARRIVE, item, pos)
+    if not self:SendActionAndWait(act, true) then return false end
+    if not single and not self.inst:HasTag("idle") then return self:Wait() end
     return true
 end
 
--- 201223 null: added support for Fertilizing of farming tiles
-function ActionQueuer:FertilizeAtPoint(pos, item, fast)
-    local x, y, z = pos:Get()
-    if not self:GetActiveItem() then return false end
-    if TheWorld.Map:IsFarmableSoilAtPoint(x, y, z) then
-        local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY_TILEARRIVE, item, pos)
-        self:SendActionAndWait(act, true)
-
-        -- 201225 null: extra delay needed when Fertilizing through SelectionBox()
-        if not fast then while not self.inst:HasTag("idle") do Sleep(self.action_delay) end end
-    end
-    return true
-end
-
--- 210103 null: added support for Wormwood planting inside farm soil grids
 function ActionQueuer:WormwoodPlantAtPoint(pos, item)
     local x, y, z = pos:Get()
-    local active_item = self:GetActiveItem() or self:GetNewActiveItem(item.prefab)
+    local active_item = ActiveOrRefill(self, item.prefab)
     if not active_item then return false end
     local inventoryitem = active_item.replica.inventoryitem
     if inventoryitem and inventoryitem:CanDeploy(pos, nil, self.inst) and
-    TheWorld.Map:CanTillSoilAtPoint(x, y, z) then -- Do not plant outside the farm soil tile in this scenario
+    TheWorld.Map:CanTillSoilAtPoint(x, y, z) then
         local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, pos)
-        self:SendActionAndWait(act, false) -- 210127 null: false avoids Geometric Placement mod's RPC.RightClick snap overrides
+        return self:SendActionAndWait(act, false)
     end
     return true
 end
 
 function ActionQueuer:TerraformAtPoint(pos, item)
-    local x, y, z = pos:Get()
-    if not self:GetEquippedItemInHand() then return false end
-    if TheWorld.Map:CanTerraformAtPoint(x, y, z) then
+    if self:GetEquippedItemInHand() ~= item then return false end
+    if not TheWorld.Map:CanTerraformAtPoint(pos:Get()) then return true end
+    for attempt = 1, 5 do
+        if self:GetEquippedItemInHand() ~= item then return false end
         local act = BufferedAction(self.inst, nil, ACTIONS.TERRAFORM, item, pos)
-        self:SendActionAndWait(act, true)
-        while TheWorld.Map:CanTerraformAtPoint(x, y, z) do
+        if not self:SendActionAndWait(act, true) then return false end
+        for i = 1, 4 do
+            if not TheWorld.Map:CanTerraformAtPoint(pos:Get()) then break end
             Sleep(self.action_delay)
-            if self.inst:HasTag("idle") then
-                self:SendActionAndWait(act, true)
-            end
         end
-        if self.auto_collect then
-            self:AutoCollect(pos, true)
+        if TheWorld.Map:CanTerraformAtPoint(pos:Get()) and Busy(self.inst) and not self:Wait() then return false end
+        if not TheWorld.Map:CanTerraformAtPoint(pos:Get()) then
+            if self.auto_collect then self:AutoCollect(pos, true) end
+            return true
         end
     end
     return true
 end
 
+local CELL = 8
+local function CellKey(x, z)
+    return x * 65536 + z
+end
+
+local function Track(self, ent, entry, x, z)
+    if ent:HasTag("locomotor") or ent:HasTag("_locomotor") or ent:HasTag("moving")
+        or ent:HasTag("animal") or ent:HasTag("bird") or moving_target[ent.prefab] then
+        self.mobile[ent] = entry
+        return
+    end
+    if not x then
+        local pos = ent:GetPosition()
+        x, z = pos.x, pos.z
+    end
+    local cx, cz = math.floor(x / CELL), math.floor(z / CELL)
+    local key = CellKey(cx, cz)
+    local cell = self.cells[key]
+    if not cell then
+        cell = {x = cx * CELL, z = cz * CELL, items = {}, key = key}
+        self.cells[key] = cell
+    end
+    cell.items[ent] = entry
+    entry.cell, entry.x, entry.z = cell, x, z
+end
+
+local function Untrack(self, ent, entry)
+    local cell = entry.cell
+    if cell then
+        cell.items[ent] = nil
+        if not next(cell.items) then self.cells[cell.key] = nil end
+        entry.cell = nil
+    else
+        self.mobile[ent] = nil
+    end
+end
+
+local function FindInCell(cell, px, pz, best, target)
+    for ent, entry in pairs(cell.items) do
+        local dx, dz = entry.x - px, entry.z - pz
+        local d = dx*dx + dz*dz
+        if d < best then best, target = d, ent end
+    end
+    return best, target
+end
+
 function ActionQueuer:GetClosestTarget()
-    local mindistsq, target
-    local player_pos = self.inst:GetPosition()
-    for ent in pairs(self.selected_ents) do
-        if IsValidEntity(ent) then
-            local curdistsq = player_pos:DistSq(ent:GetPosition())
-            if not mindistsq or curdistsq < mindistsq then
-                mindistsq = curdistsq
-                target = ent
+    local pos = self.inst:GetPosition()
+    local px, pz = pos.x, pos.z
+    local best, target = math.huge, nil
+    local home = self.cells[CellKey(math.floor(px / CELL), math.floor(pz / CELL))]
+    if home then best, target = FindInCell(home, px, pz, best, target) end
+    for cellkey, cell in pairs(self.cells) do
+        if cell ~= home then
+            local dx = math.max(0, cell.x - px, px - cell.x - CELL)
+            local dz = math.max(0, cell.z - pz, pz - cell.z - CELL)
+            if dx*dx + dz*dz < best then
+                best, target = FindInCell(cell, px, pz, best, target)
             end
+        end
+    end
+    for ent in pairs(self.mobile) do
+        if IsValidEntity(ent) then
+            local d = pos:DistSq(ent:GetPosition())
+            if d < best then best, target = d, ent end
         else
             self:DeselectEntity(ent)
         end
@@ -996,7 +1016,7 @@ function ActionQueuer:GetClosestTarget()
 end
 
 function ActionQueuer:WaitToolReEquip()
-    if not self:GetEquippedItemInHand() and not self.inst:HasTag("wereplayer") then
+    if not self.stalled and not self:GetEquippedItemInHand() and not self.inst:HasTag("wereplayer") then
         self:Wait()
         return true
     end
@@ -1011,115 +1031,172 @@ function ActionQueuer:CheckEntityMorph(prefab, pos, rightclick)
     end
 end
 
+local pickup_tag = {"_inventoryitem"}
+local function BasicCollect()
+    local rules = allowed_actions.collect
+    return rules[ACTIONS.PICKUP] == CanCollect and next(rules) == ACTIONS.PICKUP
+        and next(rules, ACTIONS.PICKUP) == nil
+end
+
 function ActionQueuer:AutoCollect(pos, collect_now)
-    for _, ent in pairs(TheSim:FindEntities(pos.x, 0, pos.z, 4, nil, unselectable_tags)) do
-        if IsValidEntity(ent) and not self:IsSelectedEntity(ent) then
-            local act = self:GetAction(ent, false)
-            if act and CheckAllowedActions("collect", act.action, ent) then
-                self:SelectEntity(ent, false)
+    local basic = BasicCollect()
+    local list = TheSim:FindEntities(pos.x, 0, pos.z, 4, basic and pickup_tag or nil, unselectable_tags)
+    for _, ent in ipairs(list) do
+        if self.action_thread and not self:Step(1) then return end
+        if IsValidEntity(ent) and not self:IsSelectedEntity(ent) and not (self.failed and self.failed[ent])
+            and (not basic or CanCollect(ent)) then
+            local act, button = self:GetAction(ent, false)
+            if act and (basic and act.action == ACTIONS.PICKUP or not basic and CheckAllowedActions("collect", act.action, ent)) then
+                self:SelectEntity(ent, button)
                 if collect_now then
-                    self:SendActionAndWait(act, false, ent)
+                    self:SendActionAndWait(act, button, ent)
                     self:DeselectEntity(ent)
+                    if self.failed and IsValidEntity(ent) then self.failed[ent] = true end
                 end
             end
         end
     end
 end
 
-local PROGRESS_CHECK_TARGETS = {
-    compostingbin = ACTIONS.ADDCOMPOSTABLE,
-    mushroom_farm = ACTIONS.GIVE,
-}
+local function Guard()
+    return {time = GetTime(), attempts = 0}
+end
 
-function ActionQueuer:ApplyToSelection()
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        local active_item = self:GetActiveItem()
-        while self.inst:IsValid() do
-            local target = self:GetClosestTarget()
-            if not target then break end
-            local rightclick = self.selected_ents[target]
+local function Progress(guard, changed, max_attempts, seconds)
+    if changed then
+        guard.time, guard.attempts = GetTime(), 0
+    else
+        guard.attempts = guard.attempts + 1
+    end
+    return guard.attempts < max_attempts and GetTime() - guard.time < seconds
+end
+
+local function Remaining(self, item)
+    if self:GetActiveItem() ~= item then return 0 end
+    return Stack(item)
+end
+
+local function ConfirmConsumption(self, item, before)
+    for i = 1, 10 do
+        if Remaining(self, item) < before then return true end
+        Sleep(self.action_delay)
+    end
+    return Remaining(self, item) < before
+end
+
+local function GetNextAction(self, target, rightclick, first, prefab, tool)
+    if not IsValidEntity(target) then return end
+    local act, button = self:GetAction(target, rightclick)
+    if not act then
+        if prefab then
+            if CheckAllowedActions("noworkdelay", first, target) then Sleep(self.action_delay) end
+            if IsValidEntity(target) and not self:GetActiveItem() and self:GetNewActiveItem(prefab) then
+                act, button = self:GetAction(target, rightclick)
+            end
+        elseif tool and self:WaitToolReEquip() and IsValidEntity(target) then
+            act, button = self:GetAction(target, rightclick)
+        end
+    end
+    if act and act.action == first and act:IsValid() then return act, button end
+end
+
+function ActionQueuer:ProcessTarget(target, prefab, pos)
+    local rightclick = self.selected_ents[target]
+    local act, button = self:GetAction(target, rightclick, pos)
+    if not act or not act:IsValid() then
+        self:DeselectEntity(target)
+        self.failed[target] = true
+        return
+    end
+    local kind, name = act.action, target.prefab
+    local tool = allowed_actions.tools[kind]
+    local collect = CheckAllowedActions("autocollect", kind, target)
+    local single = CheckAllowedActions("single", kind, target)
+    local confirm = (name == "compostingbin" and kind == ACTIONS.ADDCOMPOSTABLE)
+        or (name == "mushroom_farm" and kind == ACTIONS.GIVE)
+    local guard = Guard()
+    local failed = false
+    local working = false
+    local last_change = GetTime()
+    while act and self:IsSelectedEntity(target) and IsValidEntity(target) and not self.stalled do
+        local item = self:GetActiveItem()
+        local before = Stack(item)
+        local start = self.inst:GetPosition()
+        if not self:SendActionAndWait(act, button, target) then failed = true break end
+        if single or not IsValidEntity(target) then break end
+        if confirm and item and not ConfirmConsumption(self, item, before) then failed = true break end
+        local busy = self.work_seen
+        local changed = item ~= self:GetActiveItem() or Remaining(self, item) ~= before
+            or start:DistSq(self.inst:GetPosition()) > 0.04
+        if changed then last_change = GetTime() end
+        changed = changed or (busy and not working)
+        working = busy
+        if not changed and not busy and guard.attempts >= 3 and not tool then
+            Sleep(math.min(guard.attempts, 8) * FRAMES)
+        end
+        act, button = GetNextAction(self, target, rightclick, kind, prefab, tool)
+        if act and (GetTime() - last_change >= (tool and 45 or 25)
+            or not Progress(guard, changed, tool and 90 or 16, tool and 18 or 6)) then
+            failed = true
+            break
+        end
+    end
+    self:DeselectEntity(target)
+    if failed or kind == ACTIONS.PICKUP then self.failed[target] = true end
+    if self.stalled or not IsAlive(self) then return end
+    self:CheckEntityMorph(name, pos, rightclick)
+    if prefab and not self:GetActiveItem() then
+        self:GetNewActiveItem(prefab)
+    elseif tool then
+        self:WaitToolReEquip()
+    end
+    if self.auto_collect and collect and not failed and not self.stalled then
+        Sleep(FRAMES)
+        if moving_target[name] then pos = self.inst:GetPosition() end
+        local previous = self.last_pickup_scan
+        if kind ~= ACTIONS.PICKUP or not previous or previous:DistSq(pos) > 0.01
+            or not next(self.selected_ents) or GetTime() >= self.next_pickup_scan then
+            self:AutoCollect(pos, false)
+            self.last_pickup_scan = pos
+            self.next_pickup_scan = GetTime() + 0.45
+        end
+    end
+end
+
+function ActionQueuer:RunTargets()
+    local active = self:GetActiveItem()
+    local prefab = active and active.prefab
+    while next(self.selected_ents) and self:Step(4) do
+        local target = self:GetClosestTarget()
+        if not target then break end
+        if not IsValidEntity(target) then
+            self:DeselectEntity(target)
+        else
+            local entry = self.entries[target]
             local pos = target:GetPosition()
-            local act = self:GetAction(target, rightclick, pos)
-            if act and act:IsValid() then
-                local tool_action = allowed_actions.tools[act.action]
-                local auto_collect = CheckAllowedActions("autocollect", act.action, target)
-                self:SendActionAndWait(act, rightclick, target)
-
-                if not CheckAllowedActions("single", act.action, target) then
-                    local noworkdelay = CheckAllowedActions("noworkdelay", act.action, target)
-                    local current_action = act.action
-                    local is_progress_target = PROGRESS_CHECK_TARGETS[target.prefab] == current_action
-                    while IsValidEntity(target) do
-                        local act = self:GetAction(target, rightclick, pos)
-                        if not act then
-                            if active_item then
-                                if noworkdelay then Sleep(self.action_delay) end --queue can exit without this delay
-                                if not self:GetActiveItem() and self:GetNewActiveItem(active_item.prefab) then
-                                    act = self:GetAction(target, rightclick, pos)
-                                end
-                            elseif tool_action and self:WaitToolReEquip() then
-                                act = self:GetAction(target, rightclick, pos)
-                            end
-                            if not act then break end
-                        end
-                        if act.action ~= current_action then break end
-
-                        if is_progress_target then
-                            local pre_item = active_item and self:GetActiveItem()
-                            local pre_count = pre_item and pre_item.replica.stackable and pre_item.replica.stackable:StackSize()
-                            self:SendActionAndWait(act, rightclick, target)
-                            if pre_count then
-                                local progressed = false
-                                for i = 1, 10 do
-                                    local post_item = self:GetActiveItem()
-                                    local post_count = post_item and post_item.replica.stackable and post_item.replica.stackable:StackSize() or 0
-                                    if post_count < pre_count then
-                                        progressed = true
-                                        break
-                                    end
-                                    Sleep(self.action_delay)
-                                end
-                                if not progressed then break end
-                            end
-                        else
-                            self:SendActionAndWait(act, rightclick, target)
-                        end
-                    end
-                end
-
-                self:DeselectEntity(target)
-                self:CheckEntityMorph(target.prefab, pos, rightclick)
-                if active_item and not self:GetActiveItem() then
-                    self:GetNewActiveItem(active_item.prefab)
-                elseif tool_action then
-                    self:WaitToolReEquip()
-                end
-                if self.auto_collect and auto_collect then
-                    Sleep(FRAMES)
-                    pos = moving_target[target.prefab] and self.inst:GetPosition() or pos
-                    self:AutoCollect(pos, false)
-                end
+            if entry.cell and (math.abs(pos.x - entry.x) > 0.05 or math.abs(pos.z - entry.z) > 0.05) then
+                Untrack(self, target, entry)
+                self.mobile[target] = entry
             else
-                DebugPrint("No act or invalid")
-                self:DeselectEntity(target)
+                self:ProcessTarget(target, prefab, pos)
             end
         end
-        self:ClearActionThread()
-    end, action_thread_id)
+    end
+end
+
+function ActionQueuer:ApplyToSelection()
+    return self:BeginJob(function() self:RunTargets() end)
 end
 
 function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
-    if not self.TL then return end
+    if not self.TL or not self.TR or not self.BL or not self.BR or not spacing or spacing <= 0 then return end
 
-    -- 210116 null: cases for snapping positions to farm grid (Tilling, Wormwood planting on soil tiles, etc)
-    local snap_farm = false
-    if deploy_fn == self.TillAtPoint or deploy_fn == self.WormwoodPlantAtPoint then snap_farm = true end
+    local snap_farm = deploy_fn == self.TillAtPoint or deploy_fn == self.WormwoodPlantAtPoint
     if snap_farm then
-        if farm_grid == "4x4" then spacing = 1.26 -- 210116 null: different spacing for 4x4 grid
-        elseif farm_grid == "2x2" then spacing = 2 -- 210609 null: different spacing for 2x2 grid
+        if farm_grid == "4x4" then spacing = 1.26
+        elseif farm_grid == "2x2" then spacing = 2
         end
-    end 
+    end
 
     local heading, dir = GetHeadingDir()
     local diagonal = heading % 2 ~= 0
@@ -1133,13 +1210,13 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
     local adjusted_spacing_z = diagonal and spacing * 0.7 or spacing
     local width = math.floor(self.TL:Dist(self.TR) / adjusted_spacing_x)
     local height = self.endless_deploy and 100 or math.floor(self.TL:Dist(self.BL) / (width < 1 and adjusted_spacing_x or adjusted_spacing_z))
-    DebugPrint("Width:", width + 1, "Height:", height + 1) --since counting from 0
+    DebugPrint("Width:", width + 1, "Height:", height + 1)
     local start_x, _, start_z = self.TL:Get()
     local terraforming = false
 
-    if deploy_fn == self.WaterAtPoint or -- 201217 null: added support for Watering of farming tiles
-       deploy_fn == self.FertilizeAtPoint or -- 201223 null: added support for Fertilizing of farming tiles
-       deploy_fn == self.TerraformAtPoint or 
+    if deploy_fn == self.WaterAtPoint or
+       deploy_fn == self.FertilizeAtPoint or
+       deploy_fn == self.TerraformAtPoint or
        item and item:HasTag("groundtile") then
         start_x, _, start_z = TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z)
         terraforming = true
@@ -1147,39 +1224,30 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
     elseif deploy_fn == self.DropActiveItem or item and (item:HasTag("wallbuilder") or item:HasTag("fencebuilder")) then
         start_x, start_z = math.floor(start_x) + 0.5, math.floor(start_z) + 0.5
 
-    -- 210116 null: adjust farm grid start position + offsets (thanks to blizstorm for help)
     elseif snap_farm then
 
-        -- 210709 null: fix for 3x3 alignment on medium/huge servers (different tile offsets)
-        local tilecenter = _G.Point(_G.TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z)) -- center of tile
-        local tilepos = _G.Point(tilecenter.x - 2, 0, tilecenter.z - 2) -- corner of tile
-        if tilecenter.x % 4 == 0 then -- if center of tile is divisible by 4, then it's a medium/huge server
-            farm3x3_offset = farm_spacing -- adjust offset for medium/huge servers for 3x3 grid
+        local tilecenter = Point(TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z))
+        local tilepos = Point(tilecenter.x - 2, 0, tilecenter.z - 2)
+        local farm3x3_offset = farm_spacing / 2
+        if tilecenter.x % 4 == 0 then
+            farm3x3_offset = farm_spacing
         end
 
-        if farm_grid == "4x4" then -- 4x4 grid
-            -- 4x4 grid: spacing = 1.26, offset/margins = 0.11
-            start_x, start_z = tilepos.x + math.floor((start_x - tilepos.x)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].x, 
-                               tilepos.z + math.floor((start_z - tilepos.z)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].z 
+        if farm_grid == "4x4" then
+            start_x, start_z = tilepos.x + math.floor((start_x - tilepos.x)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].x,
+                               tilepos.z + math.floor((start_z - tilepos.z)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].z
 
-        elseif farm_grid == "2x2" then -- 210609 null: 2x2 grid: spacing = 2 (4/2), offset = 1 (4/2/2)
-            start_x, start_z = math.floor(start_x / 2) * 2 + 1, 
+        elseif farm_grid == "2x2" then
+            start_x, start_z = math.floor(start_x / 2) * 2 + 1,
                                math.floor(start_z / 2) * 2 + 1
 
-        else -- 3x3 grid: spacing = 1.333 (4/3), offset = 0.665 (4/3/2)
-            -- start_x, start_z = math.floor(start_x * 0.75 + 0.5) * 1.333 + 0.665, 
-            --                    math.floor(start_z * 0.75 + 0.5) * 1.333 + 0.665
+        else
 
-            -- 210201 null: /0.75 (3/4) instead of *1.333 (4/3) to better support edge of large -1600 to 1600 maps (blizstorm)
-            -- start_x, start_z = math.floor(start_x * 0.75 + 0.5) / 0.75 + 0.665, 
-            --                    math.floor(start_z * 0.75 + 0.5) / 0.75 + 0.665
-            start_x, start_z = math.floor(start_x / farm_spacing) * farm_spacing + farm3x3_offset, 
+            start_x, start_z = math.floor(start_x / farm_spacing) * farm_spacing + farm3x3_offset,
                                math.floor(start_z / farm_spacing) * farm_spacing + farm3x3_offset
-                               -- 210202 null: remove +0.5 floored rounding for more consistent wormwood placements (blizstorm)
-                               -- 210202 null: use more precise 3x3 grid offset for better alignment at edge of maps
         end
 
-    elseif self.deploy_on_grid then -- 210201 null: deploy_on_grid = last to avoid conflict with farm grids (blizstorm)
+    elseif self.deploy_on_grid then
         start_x, start_z = math.floor(start_x * 2 + 0.5) * 0.5, math.floor(start_z * 2 + 0.5) * 0.5
 
     end
@@ -1187,16 +1255,14 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
     local cur_pos = Point()
     local count = {x = 0, y = 0, z = 0}
     local row_swap = 1
-    
-    -- 210127 null: added support for snaking within snaking for faster deployment (thanks to blizstorm)
+
     local step = 1
     local countz2 = 0
     local countStep = {{0,1},{1,0},{0,-1},{1,0}}
-    if height < 1 then countStep = {{1,0},{1,0},{1,0},{1,0}} end -- 210130 null: bliz fix (210127)
+    if height < 1 then countStep = {{1,0},{1,0},{1,0},{1,0}} end
 
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        while self.inst:IsValid() do
+    return self:BeginJob(function()
+        while self:Step(1) do
             cur_pos.x = start_x + spacing_x * count.x
             cur_pos.z = start_z + spacing_z * count.z
             if diagonal then
@@ -1219,22 +1285,12 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
                     count.z = count.z + row_swap
                 end
             else
-                if double_snake then -- 210127 null: snake within snake deployment (thanks to blizstorm)
+                if double_snake then
                     if count[X] > width or count[X] < 0 then
-                        countz2 = countz2 + 2 -- assume first that next major row can be progressed since this is the case most of the time (blizstorm)
+                        countz2 = countz2 + 2
 
-                        -- if countz2 > height then -- old bliz code (210115)
-                        if countz2 + 1 > height then -- 210130 null: bliz fix (210127)
-
-                            -- if countz2 - 1 > height then -- old bliz code (210115)
-                            -- if countz2 - 1 <= height then -- old bliz code (210122)
-                            if countz2 <= height then -- 210130 null: bliz fix (210127)
-
-                                -- countz2 = countz2 - 1 -- old bliz code (210115)
-                                countStep={{1,0},{1,0},{1,0},{1,0}}
-
-                            else break end
-                        end
+                        if countz2 > height then break end
+                        if countz2 == height then countStep = {{1,0},{1,0},{1,0},{1,0}} end
 
                         step = 1
                         row_swap = -row_swap
@@ -1247,7 +1303,7 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
                     count[Z] = count[Z] + countStep[step][2]
                     step = step % 4 + 1
 
-                else -- Regular snaking deployment
+                else
                     if count[X] > width or count[X] < 0 then
                         count[Z] = count[Z] + 1
                         if count[Z] > height then break end
@@ -1264,13 +1320,9 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
             if terraforming then
                 accessible_pos = GetAccessibleTilePosition(cur_pos)
 
-            -- 210116 null: not needed anymore
-            -- elseif snap_farm then -- 210116 null: (Tilling, Wormwood planting on soil tile)
-            --     accessible_pos = GetSnapTillPosition(cur_pos) -- Snap pos to farm grid
-
-            elseif deploy_fn == self.TillAtPoint then -- 210117 null: check if pos already Tilled
+            elseif deploy_fn == self.TillAtPoint then
                 for _,ent in pairs(TheSim:FindEntities(cur_pos.x, 0, cur_pos.z, 0.005, {"soil"})) do
-                    if not ent:HasTag("NOCLICK") then accessible_pos = false break end -- Skip Tilling this position
+                    if not ent:HasTag("NOCLICK") then accessible_pos = false break end
                 end
             end
 
@@ -1279,133 +1331,198 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
                 if not deploy_fn(self, accessible_pos, item) then break end
             end
         end
-        self:ClearActionThread()
-        self.inst:DoTaskInTime(0, function() if next(self.selected_ents) then self:ApplyToSelection() end end)
-    end, action_thread_id)
+
+        if not self.stalled and next(self.selected_ents) then self:RunTargets() end
+    end)
 end
 
--- 201224 null: added support for Fertilizing of farming tiles
 function ActionQueuer:FertilizeTile(pos, item)
-    -- 201225 null: make sure pos and item exist, and tile = farmable before continuing
-    if not pos or not item or not TheWorld.Map:IsFarmableSoilAtPoint(pos.x, 0, pos.z) then return end
-
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        while self.inst:IsValid() and self:GetActiveItem() do
+    if not pos or not item or not TheWorld.Map:IsFarmableSoilAtPoint(pos:Get()) then return end
+    return self:BeginJob(function()
+        while IsAlive(self) and self:GetActiveItem() == item do
+            local before = Stack(item)
             if not self:FertilizeAtPoint(pos, item, true) then break end
+            if not ConfirmConsumption(self, item, before) then break end
         end
-        self:ClearActionThread()
-    end, action_thread_id)
+    end)
 end
 
--- 210107 null: added support for Watering of farming tile until moisture is full
-function ActionQueuer:WaterTile(pos, item)
-    if not pos or not item or not self:GetEquippedItemInHand() then return end
+local function Moisture(ent)
+    if ent and ent:IsValid() and ent.AnimState then return ent.AnimState:GetCurrentAnimationTime() end
+end
 
-    local moisture
-    for _,ent in pairs(_G.TheWorld.Map:GetEntitiesOnTileAtPoint(pos.x, pos.y, pos.z)) do
-        if ent.prefab == "nutrients_overlay" then -- Look for tile's nutrients_overlay entity, that contains moisture data
-            moisture = ent
-            break
+function ActionQueuer:WaterTile(pos, item)
+    if not pos or not item or self:GetEquippedItemInHand() ~= item then return end
+    local overlay
+    for _, ent in pairs(TheWorld.Map:GetEntitiesOnTileAtPoint(pos:Get())) do
+        if ent.prefab == "nutrients_overlay" then overlay = ent break end
+    end
+    if not Moisture(overlay) then return end
+    return self:BeginJob(function()
+        local guard = Guard()
+        while IsAlive(self) do
+            local before = Moisture(overlay)
+            if not before or before >= 0.9 or not self:WaterAtPoint(pos, item, true) then break end
+            local after = Moisture(overlay)
+            if not after or not Progress(guard, after > before + 0.001, 3, 8) then break end
+        end
+    end)
+end
+
+local function IngredientCount(inv, recipe)
+    local count = 0
+    if inv.Has then
+        for _, ingredient in ipairs(recipe.ingredients or {}) do
+            local _, amount = inv:Has(ingredient.type, 1, true)
+            if type(amount) == "number" then count = count + amount end
         end
     end
-    if not moisture or type(moisture) ~= "table" or not moisture.AnimState then return end
-    
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-
-        -- while self.inst:IsValid() and moisture.AnimState:GetCurrentAnimationTime() < 0.99 do -- Water tile until full
-
-        -- 210202 null: water tile until 90% full instead of 99% (blizstorm)
-        -- Moisture constantly drains, so it doesn't stay at 100% for long, hence 99% limit was previously used.
-        -- However, there are some cases where you end up watering 5 times. Each = 25%, so 5th time = only watering 1%
-        -- So blizstorm suggested using a 90% limit instead.
-        while self.inst:IsValid() and moisture.AnimState:GetCurrentAnimationTime() < 0.9 do -- Water tile until 90% full
-            if not self:WaterAtPoint(pos, item) then break end
-        end
-        self:ClearActionThread()
-    end, action_thread_id)
+    return count
 end
 
 function ActionQueuer:RepeatRecipe(builder, recipe, skin)
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        while self.inst:IsValid() and builder:CanBuild(recipe.name) do
+    return self:BeginJob(function()
+        local guard = Guard()
+        local inv = self.inst.replica.inventory
+        local count = IngredientCount(inv, recipe)
+        local busy = false
+        local last_change = GetTime()
+        while IsAlive(self) and builder:CanBuild(recipe.name) do
             builder:MakeRecipeFromMenu(recipe, skin)
             Sleep(self.action_delay)
+            if not IsAlive(self) then break end
+            local current = IngredientCount(inv, recipe)
+            local doing = Busy(self.inst)
+            if current ~= count then last_change = GetTime() end
+            if not Progress(guard, current ~= count or (doing and not busy), 24, 8)
+                or GetTime() - last_change >= 30 then break end
+            if not doing and guard.attempts >= 4 then Sleep(self.work_delay) end
+            count, busy = current, doing
         end
-        self:ClearActionThread()
-    end, action_thread_id)
+    end)
 end
 
 function ActionQueuer:StartAutoFisher(target)
+    if not IsValidEntity(target) then return end
     self:ToggleEntitySelection(target, false)
-    if self.action_thread then return end
-    if self.inst.locomotor then
+    if self.action_thread or not next(self.selected_ents) then return end
+    local pc = self.inst.components.playercontroller
+    if not pc then self:DeselectEntity(target) return end
+    if not pc.ismastersim and pc.locomotor then
         self.inst.components.talker:Say("Auto fisher will not work with lag compensation enabled")
         self:DeselectEntity(target)
         return
     end
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        self.auto_fishing = true
-        while self.auto_fishing and self.inst:IsValid() and next(self.selected_ents) do
-            for pond in pairs(self.selected_ents) do
-                local fishingrod = self:GetEquippedItemInHand() or self:GetNewEquippedItemInHand("fishingrod")
-                if not fishingrod or self:GetActiveItem() then self.auto_fishing = false break end
-                local pos = pond:GetPosition()
-                local fish_act = BufferedAction(self.inst, pond, ACTIONS.FISH, fishingrod, pos)
-                while not self.inst:HasTag("nibble") do
-                    if not self.inst:HasTag("fishing") and self.inst:HasTag("idle") then
-                        self:SendAction(fish_act, false, pond)
+    if not IsAlive(self) then self:DeselectEntity(target) return end
+    self.auto_fishing = true
+    self:BeginJob(function()
+        while self.auto_fishing and next(self.selected_ents) and self:Step(4) do
+            local ponds = {}
+            for pond in pairs(self.selected_ents) do ponds[#ponds + 1] = pond end
+            for _, pond in ipairs(ponds) do
+                if not self:Step(2) then break end
+                if not self:IsSelectedEntity(pond) or not IsValidEntity(pond) or not pond:HasTag("fishable") then
+                    self:DeselectEntity(pond)
+                else
+                    local rod = self:GetEquippedItemInHand()
+                    if not rod then
+                        self:GetNewEquippedItemInHand("fishingrod")
+                        for i = 1, 10 do
+                            Sleep(self.action_delay)
+                            rod = self:GetEquippedItemInHand()
+                            if rod then break end
+                        end
                     end
-                    Sleep(self.action_delay)
-                end
-                local catch_act = BufferedAction(self.inst, pond, ACTIONS.REEL, fishingrod, pos)
-                self:SendAction(catch_act, false, pond)
-                Sleep(self.action_delay)
-                self:SendActionAndWait(catch_act, false, pond)
-
-                -- 210130 null: only pick up fish if auto_collect is enabled
-                if self.auto_collect then
-                    local fish = FindEntity(self.inst, 2, nil, {"fish"})
-                    if fish then
-                        local pickup_act = BufferedAction(self.inst, fish, ACTIONS.PICKUP, nil, fish:GetPosition())
-                        self:SendActionAndWait(pickup_act, false, fish)
+                    if not rod or not rod:HasTag("fishingrod") or self:GetActiveItem() then
+                        self.auto_fishing = false
+                        break
+                    end
+                    local start, last, casts = GetTime(), -math.huge, 0
+                    while self.auto_fishing and IsAlive(self) and self:IsSelectedEntity(pond)
+                        and IsValidEntity(pond) and pond:HasTag("fishable") and self:GetEquippedItemInHand() == rod
+                        and not self:GetActiveItem() and not self.inst:HasTag("nibble") do
+                        local now = GetTime()
+                        if now - start >= 90 then break end
+                        if self.inst:HasTag("fishing") then
+                            casts = 0
+                        elseif self.inst:HasTag("idle") and now - last >= 0.6 then
+                            if casts >= 6 then break end
+                            casts = casts + 1
+                            self:SendAction(BufferedAction(self.inst, pond, ACTIONS.FISH, rod, pond:GetPosition()), false, pond)
+                            last = now
+                        end
+                        Sleep(self.action_delay)
+                    end
+                    if self:IsSelectedEntity(pond) and IsValidEntity(pond) and self.inst:HasTag("nibble")
+                        and self:GetEquippedItemInHand() == rod and not self:GetActiveItem() then
+                        local act = BufferedAction(self.inst, pond, ACTIONS.REEL, rod, pond:GetPosition())
+                        self:SendAction(act, false, pond)
+                        Sleep(self.action_delay)
+                        if self:GetEquippedItemInHand() ~= rod or not self:IsSelectedEntity(pond)
+                            or not IsValidEntity(pond) then
+                            self:DeselectEntity(pond)
+                        elseif not self:SendActionAndWait(act, false, pond) then
+                            break
+                        end
+                        if self.auto_collect then
+                            local fish = FindEntity(self.inst, 2, nil, {"fish"})
+                            if fish then
+                                local pickup = BufferedAction(self.inst, fish, ACTIONS.PICKUP, nil, fish:GetPosition())
+                                self:SendActionAndWait(pickup, false, fish)
+                            end
+                        end
+                    else
+                        self:DeselectEntity(pond)
                     end
                 end
             end
         end
-        self:ClearActionThread()
         self:ClearSelectedEntities()
-    end, action_thread_id)
+    end)
 end
 
+local function KeepHighlight() end
+
 function ActionQueuer:IsSelectedEntity(ent)
-    --nil check because boolean value
     return self.selected_ents[ent] ~= nil
 end
 
-function ActionQueuer:SelectEntity(ent, rightclick)
-    if self:IsSelectedEntity(ent) then return end
-    self.selected_ents[ent] = rightclick
+function ActionQueuer:SelectEntity(ent, rightclick, x, z)
+    if self:IsSelectedEntity(ent) or not IsValidEntity(ent) then return end
+    local entry = {}
+    self.selected_ents[ent] = rightclick == true
+    self.entries[ent] = entry
+    Track(self, ent, entry, x, z)
     if not ent.components.highlight then
         ent:AddComponent("highlight")
+        entry.created = true
     end
-    local highlight = ent.components.highlight
-    highlight.highlight_add_colour_red = nil
-    highlight.highlight_add_colour_green = nil
-    highlight.highlight_add_colour_blue = nil
-    highlight:SetAddColour(self.color)
-    highlight.highlit = true
+    local h = ent.components.highlight
+    if h then
+        entry.highlight = h
+        entry.on, entry.off = rawget(h, "Highlight"), rawget(h, "UnHighlight")
+        h.Highlight, h.UnHighlight = KeepHighlight, KeepHighlight
+        h.highlight_add_colour_red = nil
+        h.highlight_add_colour_green = nil
+        h.highlight_add_colour_blue = nil
+        h:SetAddColour(self.color)
+        h.highlit = true
+    end
 end
 
 function ActionQueuer:DeselectEntity(ent)
-    if self:IsSelectedEntity(ent) then
-        self.selected_ents[ent] = nil
-        if ent:IsValid() and ent.components.highlight then
-            ent.components.highlight:UnHighlight()
-        end
+    local entry = self.entries[ent]
+    if not entry then return end
+    self.selected_ents[ent], self.entries[ent] = nil, nil
+    Untrack(self, ent, entry)
+    local h = entry.highlight
+    if not h or not ent:IsValid() or ent.components.highlight ~= h then return end
+    local owned = h.Highlight == KeepHighlight and h.UnHighlight == KeepHighlight
+    if h.Highlight == KeepHighlight then h.Highlight = entry.on end
+    if h.UnHighlight == KeepHighlight then h.UnHighlight = entry.off end
+    if h.UnHighlight then h:UnHighlight() end
+    if entry.created and owned and ent.components.highlight == h and not h.highlit then
+        ent:RemoveComponent("highlight")
     end
 end
 
@@ -1424,32 +1541,109 @@ function ActionQueuer:ClearSelectedEntities()
 end
 
 function ActionQueuer:ClearSelectionThread()
-    if self.selection_thread then
-        DebugPrint("Thread cleared:", self.selection_thread.id)
-        KillThreadsWithID(self.selection_thread.id)
-        self.selection_thread:SetList(nil)
-        self.selection_thread = nil
-        self.selection_widget:Hide()
-    end
+    StopThread(self.selection_thread)
+    self.selection_thread, self.drag_seen = nil, nil
+    self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
+    self.clicked, self.dragging, self.box_dirty = false, false, false
+    if self.selection_widget then self.selection_widget:Hide() end
 end
 
 function ActionQueuer:ClearActionThread()
     if self.action_thread then
-        self:SetBeaverHold(nil)
-        DebugPrint("Thread cleared:", self.action_thread.id)
-        KillThreadsWithID(self.action_thread.id)
-        self.action_thread:SetList(nil)
-        self.action_thread = nil
-        self.auto_fishing = false
-        self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
+        StopThread(self.action_thread)
+        self:FinishJob()
     end
 end
 
+local function GridBounds(center_x, center_z, radius)
+    local x1, x2, z1, z2 = -radius, radius, -radius, radius
+    if radius <= 6 then return x1, x2, z1, z2 end
+    local w, h = TheSim:GetScreenSize()
+    local a, b = GetWorldPosition(0, 0), GetWorldPosition(w, 0)
+    local c, d = GetWorldPosition(w, h), GetWorldPosition(0, h)
+    if a and b and c and d then
+        x1 = math.max(x1, math.floor((math.min(a.x,b.x,c.x,d.x) - center_x)/4) - 1)
+        x2 = math.min(x2, math.ceil((math.max(a.x,b.x,c.x,d.x) - center_x)/4) + 1)
+        z1 = math.max(z1, math.floor((math.min(a.z,b.z,c.z,d.z) - center_z)/4) - 1)
+        z2 = math.min(z2, math.ceil((math.max(a.z,b.z,c.z,d.z) - center_z)/4) + 1)
+    end
+    return x1, x2, z1, z2
+end
+
+function ActionQueuer:ToggleGrid(radius, color)
+    StopThread(self.grid_thread)
+    self.grid_thread = nil
+    local pool = self.grid
+    if self.grid_visible then
+        self.grid_visible = false
+        for _, grid in ipairs(pool) do
+            if grid:IsValid() then grid:Hide() end
+        end
+        if #pool > 121 then
+            self.grid_thread = StartThread(function()
+                while #pool > 121 do
+                    local obj = table.remove(pool)
+                    if obj:IsValid() then obj:Remove() end
+                    if #pool % 64 == 0 then Sleep(FRAMES) end
+                end
+                self.grid_thread = nil
+            end, "aq_grid_cleanup")
+        end
+        return
+    end
+    self.grid_visible = true
+    local cx, _, cz = TheWorld.Map:GetTileCenterPoint(self.inst.Transform:GetWorldPosition())
+    self.grid_thread = StartThread(function()
+        local left, right, top, bottom
+        while self.grid_visible and self.inst:IsValid() do
+            local x1, x2, z1, z2 = GridBounds(cx, cz, radius)
+            if x1 ~= left or x2 ~= right or z1 ~= top or z2 ~= bottom then
+                left, right, top, bottom = x1, x2, z1, z2
+                local count = 0
+                for x = x1, x2 do
+                    for z = z1, z2 do
+                        count = count + 1
+                        local obj = pool[count]
+                        if not obj or not obj:IsValid() then
+                            obj = SpawnPrefab("gridplacer")
+                            pool[count] = obj
+                            obj.AnimState:SetAddColour(unpack(color))
+                        end
+                        obj.Transform:SetPosition(cx + 4*x, 0, cz + 4*z)
+                        obj:Show()
+                        if count % 64 == 0 then Sleep(FRAMES) end
+                    end
+                end
+                for i = #pool, count + 1, -1 do
+                    local obj = pool[i]
+                    if i > 121 then
+                        pool[i] = nil
+                        if obj:IsValid() then obj:Remove() end
+                    elseif obj:IsValid() then obj:Hide() end
+                    if i % 64 == 0 then Sleep(FRAMES) end
+                end
+            end
+            if radius <= 6 then break end
+            Sleep(0.25)
+        end
+        self.grid_thread = nil
+    end, "aq_grid")
+end
+
 function ActionQueuer:ClearAllThreads()
+    if self.removed then return end
+    self.removed = true
     self:ClearActionThread()
     self:ClearSelectionThread()
     self:ClearSelectedEntities()
+    StopThread(self.grid_thread)
+    self.grid_thread = nil
+    for _, grid in ipairs(self.grid) do
+        if grid:IsValid() then grid:Remove() end
+    end
+    self.grid = {}
     self.selection_widget:Kill()
+    self.selection_widget = nil
 end
 
 ActionQueuer.OnRemoveEntity = ActionQueuer.ClearAllThreads

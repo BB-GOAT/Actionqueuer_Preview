@@ -1,12 +1,12 @@
--- Returns a function which computes the barycentric coordinates of its input relative to (A, B, C).
--- A is taken to be the origin, with directions B-A and C-A.
 local function BarycentricCoordinates(A, B, C)
     local v0 = C - A
     local v1 = B - A
     local dot00 = v0:Dot(v0)
     local dot01 = v0:Dot(v1)
     local dot11 = v1:Dot(v1)
-    local scale = 1/(dot00*dot11 - dot01 * dot01)
+    local det = dot00 * dot11 - dot01 * dot01
+    if det == 0 then return function() return -1, -1 end end
+    local scale = 1 / det
     return function(P)
         local v2 = P - A
         local dot02 = v0:Dot(v2)
@@ -16,24 +16,32 @@ local function BarycentricCoordinates(A, B, C)
         return u, v
     end
 end
--- Returns a function which tests if a point is in a given triangle.
-local function NewTriangleTester(A, B, C)
-    local coordsOf = BarycentricCoordinates(A, B, C)
-    return function(P)
-        local u, v = coordsOf(P)
+
+local function NewTriangleTester(a, b, c)
+    local coords = BarycentricCoordinates(a, b, c)
+    return function(p)
+        local u, v = coords(p)
         return u >= 0 and v >= 0 and u + v <= 1
     end
 end
--- Returns a function which tests if a point is in a given quadrilateral.
-local function NewQuadrilateralTester(A, B, C, D)
-    local tritest1, tritest2 = NewTriangleTester(A, B, C), NewTriangleTester(C, D, A)
-    return function(P)
-        return tritest1(P) or tritest2(P)
-    end
+
+local function NewQuadrilateralTester(a, b, c, d)
+    local t1, t2 = NewTriangleTester(a, b, c), NewTriangleTester(c, d, a)
+    return function(p) return t1(p) or t2(p) end
+end
+
+local function ContainsXZ(a, b, c, d, x, z)
+    local ab = (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)
+    local bc = (c.x - b.x) * (z - b.z) - (c.z - b.z) * (x - b.x)
+    local cd = (d.x - c.x) * (z - c.z) - (d.z - c.z) * (x - c.x)
+    local da = (a.x - d.x) * (z - d.z) - (a.z - d.z) * (x - d.x)
+    return (ab >= 0 and bc >= 0 and cd >= 0 and da >= 0)
+        or (ab <= 0 and bc <= 0 and cd <= 0 and da <= 0)
 end
 
 return {
     BarycentricCoordinates = BarycentricCoordinates,
-    NewTriangleTester      = NewTriangleTester,
+    NewTriangleTester = NewTriangleTester,
     NewQuadrilateralTester = NewQuadrilateralTester,
+    ContainsXZ = ContainsXZ,
 }
