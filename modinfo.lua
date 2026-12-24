@@ -45,7 +45,7 @@ Compatible with original Geometric Placement & Snapping tills mods
 ]]
 )
 
-version = "0.1.3.5"
+version = "0.2"
 author = "冰冰羊"
 api_version = 10
 priority = -11

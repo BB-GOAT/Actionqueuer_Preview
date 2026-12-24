@@ -249,20 +249,18 @@ end
 
 -- 这个函数不好HOOK，所以暴力覆盖
 function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
+    if not self.TL or not self.TR or not self.BL or not self.BR or not spacing or spacing <= 0 then return end
+
     local DebugPrint = TUNING.ACTION_QUEUE_DEBUG_MODE and function(...)
-        print("[行为学] ",...)
-    end or function() --[[disabled]] end
-
-
-    if not self.TL then return end
-
-    -- 210116 null: cases for snapping positions to farm grid (Tilling, Wormwood planting on soil tiles, etc)
-    local snap_farm = false
-    if deploy_fn == self.TillAtPoint or deploy_fn == self.WormwoodPlantAtPoint then snap_farm = true end
+        print("[行为学] ", ...)
+    end or function() end
+    -- 耕地机按整块地皮部署，沿用预览的间距和起点
+    local is_plow = deploy_fn == self.DeployActiveItem and item.prefab == "farm_plow_item"
+    if is_plow then spacing = deploy_spacing.farm_plow_item end
+    local snap_farm = deploy_fn == self.TillAtPoint or deploy_fn == self.WormwoodPlantAtPoint
     if snap_farm then
-        if farm_grid == "4x4" then spacing = 1.26 -- 210116 null: different spacing for 4x4 grid
-        elseif farm_grid == "2x2" then spacing = 2 -- 210609 null: different spacing for 2x2 grid
-        end
+        if farm_grid == "4x4" then spacing = 1.26
+        elseif farm_grid == "2x2" then spacing = 2 end
     end
 
     local heading, dir = GetHeadingDir()
@@ -277,248 +275,249 @@ function ActionQueuer:DeployToSelection(deploy_fn, spacing, item)
     local adjusted_spacing_z = diagonal and spacing * 0.7 or spacing
     local width = math.floor(self.TL:Dist(self.TR) / adjusted_spacing_x)
     local height = self.endless_deploy and 100 or math.floor(self.TL:Dist(self.BL) / (width < 1 and adjusted_spacing_x or adjusted_spacing_z))
-    DebugPrint("Width:", width + 1, "Height:", height + 1) --since counting from 0
+    DebugPrint("Width:", width + 1, "Height:", height + 1)
     local start_x, _, start_z = self.TL:Get()
     local terraforming = false
 
-    if deploy_fn == self.WaterAtPoint or -- 201217 null: added support for Watering of farming tiles
-       deploy_fn == self.FertilizeAtPoint or -- 201223 null: added support for Fertilizing of farming tiles
-       deploy_fn == self.TerraformAtPoint or
-       item and item:HasTag("groundtile") then
+    if is_plow or deploy_fn == self.WaterAtPoint or deploy_fn == self.FertilizeAtPoint
+        or deploy_fn == self.TerraformAtPoint or item and item:HasTag("groundtile") then
         start_x, _, start_z = TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z)
         terraforming = true
-
     elseif deploy_fn == self.DropActiveItem or item and (item:HasTag("wallbuilder") or item:HasTag("fencebuilder")) then
         start_x, start_z = math.floor(start_x) + 0.5, math.floor(start_z) + 0.5
-
-    -- 210116 null: adjust farm grid start position + offsets (thanks to blizstorm for help)
     elseif snap_farm then
-
-        -- 210709 null: fix for 3x3 alignment on medium/huge servers (different tile offsets)
-        local tilecenter = _G.Point(_G.TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z)) -- center of tile
-        local tilepos = _G.Point(tilecenter.x - 2, 0, tilecenter.z - 2) -- corner of tile
-        if tilecenter.x % 4 == 0 then -- if center of tile is divisible by 4, then it's a medium/huge server
-            farm3x3_offset = farm_spacing -- adjust offset for medium/huge servers for 3x3 grid
-        end
-
-        if farm_grid == "4x4" then -- 4x4 grid
-            -- 4x4 grid: spacing = 1.26, offset/margins = 0.11
-            start_x, start_z = tilepos.x + math.floor((start_x - tilepos.x)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].x,
-                               tilepos.z + math.floor((start_z - tilepos.z)/1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].z
-
-        elseif farm_grid == "2x2" then -- 210609 null: 2x2 grid: spacing = 2 (4/2), offset = 1 (4/2/2)
-            start_x, start_z = math.floor(start_x / 2) * 2 + 1,
-                               math.floor(start_z / 2) * 2 + 1
-
-        else -- 3x3 grid: spacing = 1.333 (4/3), offset = 0.665 (4/3/2)
-            -- start_x, start_z = math.floor(start_x * 0.75 + 0.5) * 1.333 + 0.665, 
-            --                    math.floor(start_z * 0.75 + 0.5) * 1.333 + 0.665
-
-            -- 210201 null: /0.75 (3/4) instead of *1.333 (4/3) to better support edge of large -1600 to 1600 maps (blizstorm)
-            -- start_x, start_z = math.floor(start_x * 0.75 + 0.5) / 0.75 + 0.665, 
-            --                    math.floor(start_z * 0.75 + 0.5) / 0.75 + 0.665
+        local tilecenter = Point(TheWorld.Map:GetTileCenterPoint(start_x, 0, start_z))
+        local tilepos = Point(tilecenter.x - 2, 0, tilecenter.z - 2)
+        local farm3x3_offset = farm_spacing / 2
+        if tilecenter.x % 4 == 0 then farm3x3_offset = farm_spacing end
+        if farm_grid == "4x4" then
+            start_x, start_z = tilepos.x + math.floor((start_x - tilepos.x) / 1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].x,
+                tilepos.z + math.floor((start_z - tilepos.z) / 1.26 + 0.5) * 1.26 + 0.11 * offsets_4x4[heading].z
+        elseif farm_grid == "2x2" then
+            start_x, start_z = math.floor(start_x / 2) * 2 + 1, math.floor(start_z / 2) * 2 + 1
+        else
             start_x, start_z = math.floor(start_x / farm_spacing) * farm_spacing + farm3x3_offset,
-                               math.floor(start_z / farm_spacing) * farm_spacing + farm3x3_offset
-                               -- 210202 null: remove +0.5 floored rounding for more consistent wormwood placements (blizstorm)
-                               -- 210202 null: use more precise 3x3 grid offset for better alignment at edge of maps
+                math.floor(start_z / farm_spacing) * farm_spacing + farm3x3_offset
         end
-
-    elseif self.deploy_on_grid then -- 210201 null: deploy_on_grid = last to avoid conflict with farm grids (blizstorm)
+    elseif self.deploy_on_grid then
         start_x, start_z = math.floor(start_x * 2 + 0.5) * 0.5, math.floor(start_z * 2 + 0.5) * 0.5
-
     end
 
     local cur_pos = Point()
     local count = {x = 0, y = 0, z = 0}
     local row_swap = 1
-
-    -- 210127 null: added support for snaking within snaking for faster deployment (thanks to blizstorm)
     local step = 1
     local countz2 = 0
-    local countStep = {{0,1},{1,0},{0,-1},{1,0}}
-    if height < 1 then countStep = {{1,0},{1,0},{1,0},{1,0}} end -- 210130 null: bliz fix (210127)
+    local countStep = {{0, 1}, {1, 0}, {0, -1}, {1, 0}}
+    if height < 1 then countStep = {{1, 0}, {1, 0}, {1, 0}, {1, 0}} end
 
-    self.action_thread = StartThread(function()
-        self.inst:ClearBufferedAction()
-        while self.inst:IsValid() do
+    return self:BeginJob(function()
+        while self:Step(1) do
             cur_pos.x = start_x + spacing_x * count.x
             cur_pos.z = start_z + spacing_z * count.z
             if diagonal then
                 if width < 1 then
                     if count[Z] > height then break end
-                    count[X] = count[X] - 1
-                    count[Z] = count[Z] + 1
+                    count[X], count[Z] = count[X] - 1, count[Z] + 1
                 else
                     local row = math.floor(count.y / 2)
                     if count[X] + row > width or count[X] + row < 0 then
                         count.y = count.y + 1
                         if count.y > height then break end
                         row_swap = -row_swap
-                        count[X] = count[X] + row_swap - 1
-                        count[Z] = count[Z] + row_swap
+                        count[X], count[Z] = count[X] + row_swap - 1, count[Z] + row_swap
                         cur_pos.x = start_x + spacing_x * count.x
                         cur_pos.z = start_z + spacing_z * count.z
                     end
-                    count.x = count.x + row_swap
-                    count.z = count.z + row_swap
+                    count.x, count.z = count.x + row_swap, count.z + row_swap
                 end
-            else
-                if double_snake then -- 210127 null: snake within snake deployment (thanks to blizstorm)
-                    if count[X] > width or count[X] < 0 then
-                        countz2 = countz2 + 2 -- assume first that next major row can be progressed since this is the case most of the time (blizstorm)
-
-                        -- if countz2 > height then -- old bliz code (210115)
-                        if countz2 + 1 > height then -- 210130 null: bliz fix (210127)
-
-                            -- if countz2 - 1 > height then -- old bliz code (210115)
-                            -- if countz2 - 1 <= height then -- old bliz code (210122)
-                            if countz2 <= height then -- 210130 null: bliz fix (210127)
-
-                                -- countz2 = countz2 - 1 -- old bliz code (210115)
-                                countStep={{1,0},{1,0},{1,0},{1,0}}
-
-                            else break end
+            elseif double_snake then
+                if count[X] > width or count[X] < 0 then
+                    countz2 = countz2 + 2
+                    if countz2 + 1 > height then
+                        if countz2 <= height then
+                            countStep = {{1, 0}, {1, 0}, {1, 0}, {1, 0}}
+                        else
+                            break
                         end
-
-                        step = 1
-                        row_swap = -row_swap
-                        count[X] = count[X] + row_swap
-                        count[Z] = countz2
-                        cur_pos.x = start_x + spacing_x * count.x
-                        cur_pos.z = start_z + spacing_z * count.z
                     end
-                    count[X] = count[X] + countStep[step][1]*row_swap
-                    count[Z] = count[Z] + countStep[step][2]
-                    step = step % 4 + 1
-
-                else -- Regular snaking deployment
-                    if count[X] > width or count[X] < 0 then
-                        count[Z] = count[Z] + 1
-                        if count[Z] > height then break end
-                        row_swap = -row_swap
-                        count[X] = count[X] + row_swap
-                        cur_pos.x = start_x + spacing_x * count.x
-                        cur_pos.z = start_z + spacing_z * count.z
-                    end
-                    count[X] = count[X] + row_swap
+                    step = 1
+                    row_swap = -row_swap
+                    count[X], count[Z] = count[X] + row_swap, countz2
+                    cur_pos.x = start_x + spacing_x * count.x
+                    cur_pos.z = start_z + spacing_z * count.z
                 end
+                count[X] = count[X] + countStep[step][1] * row_swap
+                count[Z] = count[Z] + countStep[step][2]
+                step = step % 4 + 1
+            else
+                if count[X] > width or count[X] < 0 then
+                    count[Z] = count[Z] + 1
+                    if count[Z] > height then break end
+                    row_swap = -row_swap
+                    count[X] = count[X] + row_swap
+                    cur_pos.x = start_x + spacing_x * count.x
+                    cur_pos.z = start_z + spacing_z * count.z
+                end
+                count[X] = count[X] + row_swap
             end
 
             local accessible_pos = cur_pos
             if terraforming then
                 accessible_pos = GetAccessibleTilePosition(cur_pos)
-            -- 210116 null: not needed anymore
-            -- elseif snap_farm then -- 210116 null: (Tilling, Wormwood planting on soil tile)
-            --     accessible_pos = GetSnapTillPosition(cur_pos) -- Snap pos to farm grid
-
-            elseif deploy_fn == self.TillAtPoint then -- 210117 null: 检查pos是否已耕作
-                for _,ent in pairs(TheSim:FindEntities(cur_pos.x, 0, cur_pos.z, 0.05, {"soil"})) do
+            elseif deploy_fn == self.TillAtPoint then
+                for _, ent in pairs(TheSim:FindEntities(cur_pos.x, 0, cur_pos.z, 0.005, {"soil"})) do
                     if not ent:HasTag("NOCLICK") then
                         accessible_pos = false
                         break
-                    end -- 跳过此耕地位置
+                    end
                 end
-            elseif ThePlayer.replica.inventory and
-                    ThePlayer.replica.inventory:GetActiveItem() and
-                    ThePlayer.replica.inventory:GetActiveItem().replica and
-                    ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem and
-                    ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem.CanDeploy and
-                    ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem:IsDeployable(self.inst) and  -- 鼠标拿着物品&是可以部署的
-                    not ( -- 不满足可以放置在此点位的要求
-                        ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem:CanDeploy(
-                            accessible_pos and gp_mod_Snap and gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL) and gp_mod_Snap(cur_pos) or cur_pos, -- 兼容几何布局校准后的点位
-                            nil, ThePlayer,
-                            ThePlayer.components.playercontroller and ThePlayer.components.playercontroller.placer and ThePlayer.components.playercontroller.placer:GetRotation() or nil)
-                    )
-                    or ThePlayer.components.playercontroller and ThePlayer.components.playercontroller.placer and ThePlayer.components.playercontroller.placer_recipe and not -- 鼠标上打包的建筑是否可以放置
-                        TheWorld.Map:CanDeployRecipeAtPoint(
-                            accessible_pos and gp_mod_Snap and gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL) and gp_mod_Snap(cur_pos) or cur_pos, -- 兼容几何布局校准后的点位
-                            ThePlayer.components.playercontroller.placer_recipe,
-                            ThePlayer.components.playercontroller.placer:GetRotation(),
-                            ThePlayer
-                    )
+            elseif ThePlayer.replica.inventory and ThePlayer.replica.inventory:GetActiveItem()
+                and ThePlayer.replica.inventory:GetActiveItem().replica
+                and ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem
+                and ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem.CanDeploy
+                and ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem:IsDeployable(self.inst)
+                and not ThePlayer.replica.inventory:GetActiveItem().replica.inventoryitem:CanDeploy(
+                    accessible_pos and gp_mod_Snap and gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL)
+                        and gp_mod_Snap(cur_pos) or cur_pos,
+                    nil,
+                    ThePlayer,
+                    ThePlayer.components.playercontroller and ThePlayer.components.playercontroller.placer
+                        and ThePlayer.components.playercontroller.placer:GetRotation() or nil)
+            then
+                accessible_pos = false
+            elseif ThePlayer.components.playercontroller and ThePlayer.components.playercontroller.placer
+                and ThePlayer.components.playercontroller.placer_recipe
+                and not TheWorld.Map:CanDeployRecipeAtPoint(
+                    accessible_pos and gp_mod_Snap and gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL)
+                        and gp_mod_Snap(cur_pos) or cur_pos,
+                    ThePlayer.components.playercontroller.placer_recipe,
+                    ThePlayer.components.playercontroller.placer:GetRotation(),
+                    ThePlayer)
             then
                 accessible_pos = false
             end
 
-            if accessible_pos and gp_mod_Snap and not (deploy_fn == self.DropActiveItem) then -- 如果获取到几何布局的对齐网格点函数 and 当前不为丢弃物品操作
-                if gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL) and not snap_farm then -- 启用网格对齐&不在耕地状态(耕地的点位对齐不符合要求)
-                    accessible_pos = gp_mod_Snap(accessible_pos)
-                end
+            if accessible_pos and not is_plow and gp_mod_Snap and deploy_fn ~= self.DropActiveItem
+                and gp_mod_CTRL_setting() == TheInput:IsKeyDown(KEY_CTRL) and not snap_farm then
+                accessible_pos = gp_mod_Snap(accessible_pos)
             end
 
-            -- DebugPrint("当前位置:", accessible_pos or "跳过")
             if accessible_pos then
-                if deploy_fn(self, accessible_pos, item) then
-                    self:RemovePreview(accessible_pos)
-                else
-                    break
-                end
+                local action_ok = deploy_fn(self, accessible_pos, item)
+                self:RemovePreview(terraforming and cur_pos or accessible_pos)
+                if not action_ok then break end
             end
         end
-        self:ClearActionThread()
-        self.inst:DoTaskInTime(0, function() if next(self.selected_ents) then self:ApplyToSelection() end end)
-    end, action_thread_id)
+        -- 物品耗尽或地块被占用时，清掉本批次剩余的耕地机预览
+        if is_plow then self:ClearPreview() end
+        if not self.stalled and next(self.selected_ents) then
+            self:RunTargets()
+        end
+    end)
 end
 
--- 覆盖法×2
-function ActionQueuer:SelectionBox(rightclick)
-    local previous_ents = {}
-    local started_selection = false
-    local start_x, start_y = self.screen_x, self.screen_y
-    self.update_selection = function()
-        if not started_selection then
-            if math.abs(start_x - self.screen_x) + math.abs(start_y - self.screen_y) < 32 then
-                return
-            end
-            started_selection = true
+local function PreviewReadBox(self, x, y)
+    local sx, sy = self.start_x, self.start_y
+    if x == self.screen_x and y == self.screen_y then return end
+    self.screen_x, self.screen_y = x, y
+    if not self.dragging and math.abs(sx - x) + math.abs(sy - y) < 32 then return end
+    self.dragging = true
+    local left, right = math.min(sx, x), math.max(sx, x)
+    local bottom, top = math.min(sy, y), math.max(sy, y)
+    self.selection_widget:SetPosition((left + right) / 2, (bottom + top) / 2)
+    self.selection_widget:SetSize(right - left + 2, top - bottom + 2)
+    self.selection_widget:Show()
+    self.TL, self.TR = GetWorldPosition(left, top), GetWorldPosition(right, top)
+    self.BL, self.BR = GetWorldPosition(left, bottom), GetWorldPosition(right, bottom)
+    self.box_dirty = true
+end
+
+local function PreviewScanBox(self, rightclick, final)
+    self.box_dirty = false
+    self.moved_during_scan = false
+    local a, b, c, d = self.TL, self.TR, self.BR, self.BL
+    if not (a and b and c and d) then
+        self.TL = nil
+        for ent, marker in pairs(self.drag_seen) do
+            if marker > 0 then self:DeselectEntity(ent) end
+            self.drag_seen[ent] = nil
         end
-        local xmin, xmax = start_x, self.screen_x
-        if xmax < xmin then
-            xmin, xmax = xmax, xmin
-        end
-        local ymin, ymax = start_y, self.screen_y
-        if ymax < ymin then
-            ymin, ymax = ymax, ymin
-        end
-        self.selection_widget:SetPosition((xmin + xmax) / 2, (ymin + ymax) / 2)
-        self.selection_widget:SetSize(xmax - xmin + 2, ymax - ymin + 2)
-        self.selection_widget:Show()
-        self.TL, self.BL, self.TR, self.BR = GetWorldPosition(xmin, ymax), GetWorldPosition(xmin, ymin), GetWorldPosition(xmax, ymax), GetWorldPosition(xmax, ymin)
-        --self.TL, self.BL, self.TR, self.BR = GetWorldPosition(xmin, ymin), GetWorldPosition(xmin, ymax), GetWorldPosition(xmax, ymin), GetWorldPosition(xmax, ymax)
-        self:SetPreview(rightclick) -- 我只是想加上这个
-        local center = GetWorldPosition((xmin + xmax) / 2, (ymin + ymax) / 2)
-        local range = math.sqrt(math.max(center:DistSq(self.TL), center:DistSq(self.BL), center:DistSq(self.TR), center:DistSq(self.BR)))
-        local IsBounded = GeoUtil.NewQuadrilateralTester(self.TL, self.TR, self.BR, self.BL)
-        local current_ents = {}
-        for _, ent in pairs(TheSim:FindEntities(center.x, 0, center.z, range, nil, unselectable_tags)) do
-            if IsValidEntity(ent) then
-                local pos = ent:GetPosition()
-                if IsBounded(pos) then
-                    if not self:IsSelectedEntity(ent) and not previous_ents[ent] then
-                        local act, rightclick_ = self:GetAction(ent, rightclick, pos)
-                        if act then self:SelectEntity(ent, rightclick_) end
+        return
+    end
+
+    local x, z = (a.x + b.x + c.x + d.x) * 0.25, (a.z + b.z + c.z + d.z) * 0.25
+    local center = Point(x, 0, z)
+    local radius = math.sqrt(math.max(center:DistSq(a), center:DistSq(b), center:DistSq(c), center:DistSq(d)))
+    local seen = self.drag_seen
+    self.pass = self.pass + 1
+    local pass = self.pass
+    if self.start_x ~= self.screen_x and self.start_y ~= self.screen_y then
+        local contains = GeoUtil.NewQuadrilateralTester(a, b, c, d)
+        local list = TheSim:FindEntities(x, 0, z, radius, nil, unselectable_tags)
+        for i, ent in ipairs(list) do
+            if i % 192 == 0 then
+                if not final then self.box_dirty = true end
+                Sleep(FRAMES)
+                if not self.inst:IsValid() then return end
+                if not final then
+                    local mx, my = TheSim:GetPosition()
+                    self.box_dirty = self.moved_during_scan
+                    if mx ~= self.screen_x or my ~= self.screen_y then
+                        self.moved_during_scan = true
+                        PreviewReadBox(self, mx, my)
                     end
-                    current_ents[ent] = true
+                end
+            end
+            if IsValidEntity(ent) then
+                local px, _, pz = ent.Transform:GetWorldPosition()
+                if contains(Point(px, 0, pz)) then
+                    local marker = seen[ent]
+                    if marker then
+                        seen[ent] = marker > 0 and pass or -pass
+                    elseif not self:IsSelectedEntity(ent) then
+                        local act, button = self:GetAction(ent, rightclick, Point(px, 0, pz))
+                        if act then self:SelectEntity(ent, button, px, pz) end
+                        seen[ent] = act and pass or -pass
+                    end
                 end
             end
         end
-        for ent in pairs(previous_ents) do
-            if not current_ents[ent] then
-                self:DeselectEntity(ent)
+    end
+
+    local removed = 0
+    for ent, marker in pairs(seen) do
+        if math.abs(marker) ~= pass then
+            if marker > 0 then self:DeselectEntity(ent) end
+            seen[ent] = nil
+            removed = removed + 1
+            if removed % 192 == 0 then
+                if not final then self.box_dirty = true end
+                Sleep(FRAMES)
+                if not self.inst:IsValid() then return end
             end
         end
-        previous_ents = current_ents
     end
+end
+
+function ActionQueuer:SelectionBox(rightclick)
+    self.start_x, self.start_y = TheSim:GetPosition()
+    self.screen_x, self.screen_y = self.start_x, self.start_y
+    self.drag_seen, self.pass = {}, 0
+    self.drag_button = rightclick
     self.selection_thread = StartThread(function()
-        while self.inst:IsValid() do
-            if self.queued_movement then
-                self.update_selection()
-                self.queued_movement = false
+        local next_scan = 0
+        while self.inst:IsValid() and self.clicked do
+            PreviewReadBox(self, TheSim:GetPosition())
+            if self.box_dirty then
+                self:SetPreview(rightclick)
+                if GetTime() >= next_scan then
+                    PreviewScanBox(self, rightclick, false)
+                    next_scan = GetTime() + FRAMES * 3
+                end
             end
             Sleep(FRAMES)
         end
-        self:ClearSelectionThread()
     end, selection_thread_id)
 end
 
@@ -705,9 +704,10 @@ function ActionQueuer:GetStartValue(spacing, snap_farm, tile_or_wall)
             start_x, start_z = math.floor(start_x / farm_spacing) * farm_spacing + farm3x3_offset,
                 math.floor(start_z / farm_spacing) * farm_spacing + farm3x3_offset
         end
-    elseif type(self.deploy_on_grid) == "number" then -- 210201 null: deploy_on_grid = last to avoid conflict with farm grids (blizstorm)
-        start_x, start_z = FindNearMulti(start_x, self.deploy_on_grid),
-            FindNearMulti(start_z, self.deploy_on_grid)
+    elseif self.deploy_on_grid then
+        local deploy_grid = type(self.deploy_on_grid) == "number" and self.deploy_on_grid or 0.5
+        start_x, start_z = FindNearMulti(start_x, deploy_grid),
+            FindNearMulti(start_z, deploy_grid)
     end
 
     local cur_pos = Point()
@@ -858,7 +858,8 @@ function ActionQueuer:GetPosList(spacing, snap_farm, tow, istill, maxsize, meta,
             if accessible_pos then
                 i = i + 1
                 local pos = Point(accessible_pos:Get())
-                ret[tostring(pos)] = pos
+                -- 以地皮中心标识预览，实际显示位置可能因障碍物而偏移
+                ret[tostring(terraforming and cur_pos or pos)] = pos
                 if i >= maxsize then
                     break
                 end
@@ -868,12 +869,11 @@ function ActionQueuer:GetPosList(spacing, snap_farm, tow, istill, maxsize, meta,
     return ret
 end
 
-function ActionQueuer:SpawnPreview(pos, meta)
+function ActionQueuer:SpawnPreview(pos, meta, id)
     if not AQ_Preview_able then
         return
     end
     -- 不在不可种 和 已经种的表
-    local id = tostring(pos)
     if not self.preview_eds[id] and not self.preview_curs[id] then
         local ent
         local me = meta.ent
@@ -918,7 +918,7 @@ function ActionQueuer:DeployToPreview(meta, spacing, snap, tow, istill, maxsize,
     local ret = self:GetPosList(spacing, snap, tow, istill, maxsize, meta, compat_gp_mod)
 
     for id, pos in pairs(ret or {}) do
-        self:SpawnPreview(pos, meta)
+        self:SpawnPreview(pos, meta, id)
     end
 
     for id, ent in pairs(self.preview_curs or {}) do
@@ -1062,7 +1062,7 @@ end
 
 function ActionQueuer:ClearPreview()
     for _, ent in pairs(self.preview_curs or {}) do
-        if type(ent) == "table" and ent.entity and ent:IsValid() and ent.Transform then
+        if ent and ent:IsValid() then
             ent:Remove()
         end
     end
@@ -1076,7 +1076,7 @@ function ActionQueuer:RemovePreview(pos)
     local id = tostring(pos)
     self.preview_eds[id] = true
     local ent = self.preview_curs[id]
-    if type(ent) == "table" and ent.entity and ent:IsValid() and ent.Transform then
+    if ent and ent:IsValid() then
         ent:Remove()
     end
     self.preview_curs[id] = nil
@@ -1088,10 +1088,16 @@ ActionQueuer.ClearSelectedEntities = function(...)
     old_ActionQueuer_ClearSelectedEntities(...)
 end
 
+local old_ActionQueuer_FinishJob = ActionQueuer.FinishJob
+function ActionQueuer:FinishJob(...)
+    self:ClearPreview()
+    return old_ActionQueuer_FinishJob(self, ...)
+end
+
 local old_ActionQueuer_ClearActionThread = ActionQueuer.ClearActionThread
-ActionQueuer.ClearActionThread = function(...)
-    ActionQueuer:ClearPreview()
-    old_ActionQueuer_ClearActionThread(...)
+function ActionQueuer:ClearActionThread(...)
+    if not self.action_thread then self:ClearPreview() end
+    return old_ActionQueuer_ClearActionThread(self, ...)
 end
 
 end)
