@@ -869,6 +869,15 @@ function ActionQueuer:GetPosList(spacing, snap_farm, tow, istill, maxsize, meta,
     return ret
 end
 
+-- 在客户端世界标志下执行预览实体操作
+local function InClientWorld(fn, ...)
+    local old_ismastersim = TheWorld.ismastersim
+    TheWorld.ismastersim = false
+    local result = fn(...)
+    TheWorld.ismastersim = old_ismastersim
+    return result
+end
+
 function ActionQueuer:SpawnPreview(pos, meta, id)
     if not AQ_Preview_able then
         return
@@ -881,10 +890,7 @@ function ActionQueuer:SpawnPreview(pos, meta, id)
             meta.prefab, meta.skin, meta.skin_id = me.prefab, me.skinname, me.skin_id
         end
         if not ent then
-            if table.contains({ "abigail_flower" }, meta.prefab) then
-                return
-            end
-            ent = SpawnPrefab(meta.prefab, meta.skin, meta.skin_id, self.userid)
+            ent = InClientWorld(SpawnPrefab, meta.prefab, meta.skin, meta.skin_id, self.userid)
             ent.persists = false
             ent:AddTag("fx")
             ent:AddTag("NOBLOCK")
@@ -923,7 +929,7 @@ function ActionQueuer:DeployToPreview(meta, spacing, snap, tow, istill, maxsize,
 
     for id, ent in pairs(self.preview_curs or {}) do
         if not ret[id] then
-            ent:Remove()
+            InClientWorld(ent.Remove, ent)
             self.preview_curs[id] = nil
         end
     end
@@ -931,10 +937,8 @@ end
 
 local Blacklist = {
     butterfly = true, -- 蝴蝶：无法预测-预测不准确 因为花朵有大有小
+    abigail_flower = true, -- 阿比盖尔的花
 }
-if TheWorld and TheWorld.ismastersim then
-    Blacklist.wortox_soul = true -- 主机环境预览灵魂等于释放灵魂
-end
 
 function ActionQueuer:SetPreview(rightclick)
     -- 初始位置, 最终位置, 间隔，上限-》预览
@@ -1063,7 +1067,7 @@ end
 function ActionQueuer:ClearPreview()
     for _, ent in pairs(self.preview_curs or {}) do
         if ent and ent:IsValid() then
-            ent:Remove()
+            InClientWorld(ent.Remove, ent)
         end
     end
     self.preview_curs = {}
@@ -1077,7 +1081,7 @@ function ActionQueuer:RemovePreview(pos)
     self.preview_eds[id] = true
     local ent = self.preview_curs[id]
     if ent and ent:IsValid() then
-        ent:Remove()
+        InClientWorld(ent.Remove, ent)
     end
     self.preview_curs[id] = nil
 end
