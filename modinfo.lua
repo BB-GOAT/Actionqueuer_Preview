@@ -1,17 +1,19 @@
 local EN = locale ~= "zh" and locale ~= "zhr"
 
 name = "ActionQueue RB3"
+version = "5.1"
 description = ""
 author = "Cutlass"
-version = "5.0"
+
 api_version_dst = 10
+
+dst_compatible = true
+
+all_clients_require_mod = false
+client_only_mod = true
 
 icon_atlas = "modicon.xml"
 icon = "modicon.tex"
-
-dst_compatible = true
-all_clients_require_mod = false
-client_only_mod = true
 
 folder_name = folder_name or "action queue"
 if not folder_name:find("workshop-") then

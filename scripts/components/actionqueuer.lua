@@ -84,13 +84,16 @@ AddAction("allclick", "ATTACK", function(target)
     return target:HasTag("wall")
 end)
 
-AddActionList("leftclick", "ADDFUEL", "ADDWETFUEL", "CHECKTRAP", "COMBINESTACK", "COOK", "DECORATEVASE", "DIG", "DRAW", "DRY",
+AddActionList("leftclick", "ADDFUEL", "ACTIVATE", "ADDWETFUEL", "CHECKTRAP", "COMBINESTACK", "COOK", "DECORATEVASE", "DIG", "DRAW", "DRY",
 "FERTILIZE", "FILL", "GIVE", "HAUNT", "LOWER_SAIL_BOOST", "PLANT", "RAISE_SAIL", "REPAIR_LEAK", "SEW", "TAKEITEM", "UPGRADE",
 "PLANTSOIL", "INTERACT_WITH", "ERASE_PAPER", "BOTTLE", "ADD_CARD_TO_DECK", "REMOVELUNARBUILDUP")
 
-AddAction("leftclick", "ACTIVATE", function(target)
-    return target.prefab == "dirtpile" or (target.prefab == "winona_catapult")
-end)
+local function IsWinonaCatapult(target)
+    return target ~= nil and target.prefab == "winona_catapult"
+end
+
+AddAction("single", "ACTIVATE", IsWinonaCatapult)
+
 AddAction("leftclick", "HARVEST", function(target)
     return target.prefab ~= "birdcage"
 end)
@@ -379,11 +382,13 @@ local function Busy(inst)
     return not inst:HasTag("idle") or (pc and pc:IsDoingOrWorking())
 end
 
-function ActionQueuer:Wait(action, target)
-    local fast = action and CheckAllowedActions("noworkdelay", action, target)
+local function WaitForAction(self, fast, track, delay)
     self.budget = 0
-    self.work_seen = false
-    if not fast then Sleep(self.work_delay) end
+    local pc = self.inst.components.playercontroller
+    local wait_start = track and not fast and pc and not pc.ismastersim and not pc.locomotor
+        and GetTime() + 0.5
+    local worked = track and not Moving(self.inst) and Busy(self.inst) or false
+    if delay then Sleep(delay) end
     local start = GetTime()
     local deadline = start + 120
     local pos
@@ -392,8 +397,10 @@ function ActionQueuer:Wait(action, target)
         if not IsAlive(self) then self.stalled = true return false end
         local moving = Moving(self.inst)
         local busy = Busy(self.inst)
-        if not moving and busy then self.work_seen = true end
-        if not moving and (fast or not busy) then return true end
+        if not moving and busy then worked = true end
+        if not moving and (fast or not busy) and (worked or not wait_start or GetTime() >= wait_start) then
+            return true, busy, worked
+        end
         if moving then
             local now = self.inst:GetPosition()
             if not pos or pos:DistSq(now) > 0.25 then pos, start = now, GetTime() end
@@ -401,6 +408,13 @@ function ActionQueuer:Wait(action, target)
     until GetTime() - start >= 15 or GetTime() >= deadline
     self.stalled = true
     return false
+end
+
+function ActionQueuer:Wait(action, target)
+    local fast = action and CheckAllowedActions("noworkdelay", action, target)
+    local ok, busy, worked = WaitForAction(self, fast, target ~= nil, not fast and self.work_delay)
+    self.work_seen, self.work_busy = worked, busy
+    return ok
 end
 
 function ActionQueuer:GetAction(target, rightclick, pos)
@@ -465,7 +479,7 @@ function ActionQueuer:SendAction(act, rightclick, target)
         return
     end
     local pos = act:GetActionPoint() or self.inst:GetPosition()
-    local controlmods = 10
+    local controlmods = act.action == ACTIONS.ACTIVATE and IsWinonaCatapult(target) and 0 or 10
     local left_released = beaver_hold ~= CONTROL_PRIMARY or nil
     local right_released = beaver_hold ~= CONTROL_SECONDARY or nil
 
@@ -1125,8 +1139,9 @@ function ActionQueuer:ProcessTarget(target, prefab, pos)
         if not self:SendActionAndWait(act, button, target) then failed = true break end
         if single or not IsValidEntity(target) then break end
         if confirm and item and not ConfirmConsumption(self, item, before) then failed = true break end
-        local busy = self.work_seen
-        local changed = item ~= self:GetActiveItem() or Remaining(self, item) ~= before
+        local busy = self.work_busy
+        local completed = (working or self.work_seen) and not busy
+        local changed = completed or item ~= self:GetActiveItem() or Remaining(self, item) ~= before
             or start:DistSq(self.inst:GetPosition()) > 0.04
         if changed then last_change = GetTime() end
         changed = changed or (busy and not working)
@@ -1385,19 +1400,14 @@ function ActionQueuer:RepeatRecipe(builder, recipe, skin)
         local guard = Guard()
         local inv = self.inst.replica.inventory
         local count = IngredientCount(inv, recipe)
-        local busy = false
-        local last_change = GetTime()
         while IsAlive(self) and builder:CanBuild(recipe.name) do
             builder:MakeRecipeFromMenu(recipe, skin)
-            Sleep(self.action_delay)
-            if not IsAlive(self) then break end
+            local ok, _, worked = WaitForAction(self, false, true)
+            if not ok then break end
             local current = IngredientCount(inv, recipe)
-            local doing = Busy(self.inst)
-            if current ~= count then last_change = GetTime() end
-            if not Progress(guard, current ~= count or (doing and not busy), 24, 8)
-                or GetTime() - last_change >= 30 then break end
-            if not doing and guard.attempts >= 4 then Sleep(self.work_delay) end
-            count, busy = current, doing
+            if not Progress(guard, current ~= count or worked, 24, 8) then break end
+            if guard.attempts >= 4 then Sleep(self.work_delay) end
+            count = current
         end
     end)
 end
