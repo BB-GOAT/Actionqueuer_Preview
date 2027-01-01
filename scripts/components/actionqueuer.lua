@@ -211,14 +211,19 @@ local function IsValidEntity(ent)
 end
 
 local function IsAlive(self)
-    return not self.removed and self.inst:IsValid() and self.inst.components.playercontroller
+    return not self.removed and not self.cancel_requested and self.inst == ThePlayer
+        and self.inst:IsValid() and self.inst.components.playercontroller
         and not self.inst:HasTag("dead") and (not self.action_thread or self.ghost == self.inst:HasTag("playerghost"))
 end
 
 local function StopThread(task)
-    if not task then return end
-    if KillThread then KillThread(task) else KillThreadsWithID(task.id) end
-    if task.SetList then task:SetList(nil) end
+    if not task or type(task.co) ~= "thread" then return true end
+    local state = coroutine.status(task.co)
+    if state == "running" or state == "normal" then return false end
+    if state == "suspended" then
+        if KillThread then KillThread(task) else KillThreadsWithID(task.id) end
+    end
+    return true
 end
 
 local ActionQueuer = Class(function(self, inst)
@@ -328,7 +333,69 @@ local function SuppressPlacer(self, ent)
     end
 end
 
-function ActionQueuer:BeginJob(fn)
+local function PositionJumped(x, z, time, nx, nz, now)
+    local dx, dz = nx - x, nz - z
+    local limit = 8 + 24 * math.max(0, now - time)
+    return dx * dx + dz * dz > limit * limit
+end
+
+local function CheckJobPosition(self)
+    local x, _, z = self.inst.Transform:GetWorldPosition()
+    local now = GetTime()
+    if self.job_time and PositionJumped(self.job_x, self.job_z, self.job_time, x, z, now) then
+        self.stalled = true
+        self.last_click = {time = 0}
+        DebugPrint("Position changed during queue", self.job_x, self.job_z, x, z)
+        return false
+    end
+    self.job_x, self.job_z, self.job_time = x, z, now
+    return true
+end
+
+local function ControlsReady(inst, pc)
+    if inst:HasTag("INLIMBO") or inst:HasTag("teleporting") then return false end
+    if pc.IsEnabled then
+        local enabled, limited = pc:IsEnabled()
+        if not enabled and not limited then return false end
+    end
+    if pc.locomotor and pc.CanLocomote then return pc:CanLocomote() end
+    return not pc.IsBusy or not pc:IsBusy()
+end
+
+local function StopJobMovement(self)
+    local act = self.pending_action
+    self.pending_action = nil
+    if not act or self.inst ~= ThePlayer or not self.inst:IsValid() then return end
+    local pc = self.inst.components.playercontroller
+    local loco = self.inst.components.locomotor
+    if not pc or pc.directwalking or not loco or loco.bufferedaction ~= act then return end
+    loco:Stop()
+    if loco.bufferedaction == act then loco:Clear() end
+    if not pc.ismastersim and pc.RemoteStopWalking and not loco.bufferedaction and not pc.directwalking then
+        pc:RemoteStopWalking()
+    end
+end
+
+local function ReadyForJob(self, pc)
+    if not IsAlive(self) or self.inst.components.playercontroller ~= pc or not CheckJobPosition(self) then
+        return false
+    end
+    if ControlsReady(self.inst, pc) then return true end
+    local item, hand, recipe = self:GetActiveItem(), self:GetEquippedItemInHand(), pc.placer_recipe
+    local deadline = GetTime() + 2
+    DebugPrint("Waiting for player control")
+    repeat
+        Sleep(self.action_delay)
+        if not IsAlive(self) or self.inst.components.playercontroller ~= pc or not CheckJobPosition(self)
+            or item ~= self:GetActiveItem() or hand ~= self:GetEquippedItemInHand() or recipe ~= pc.placer_recipe then
+            return false
+        end
+        if ControlsReady(self.inst, pc) then return true end
+    until GetTime() >= deadline
+    return false
+end
+
+function ActionQueuer:BeginJob(fn, crafting)
     if self.action_thread or not IsAlive(self) then return false end
     self.ghost = self.inst:HasTag("playerghost")
     self.placers = {}
@@ -338,19 +405,28 @@ function ActionQueuer:BeginJob(fn)
     local controller = self.inst.components.playercontroller
     SuppressPlacer(self, controller.placer)
     SuppressPlacer(self, controller.deployplacer)
-    self.action_thread = StartThread(function()
-        if IsAlive(self) then
+    self.job_time = nil
+    if not crafting then CheckJobPosition(self) end
+    local job
+    job = StartThread(function()
+        if self.action_thread ~= job then return end
+        if IsAlive(self) and (crafting or ReadyForJob(self, controller)) then
             self.inst:ClearBufferedAction()
-            fn()
+            if IsAlive(self) then fn() end
+        else
+            self.stalled = true
         end
-        self:FinishJob()
+        if self.action_thread == job then self:FinishJob() end
     end, action_thread_id)
+    self.action_thread = job
     return true
 end
 
 function ActionQueuer:FinishJob()
     local interrupted = not IsAlive(self)
     self.action_thread = nil
+    StopJobMovement(self)
+    self.cancel_requested, self.job_time = nil, nil
     self.auto_fishing = false
     self.failed, self.last_pickup_scan = nil, nil
     if self.beaver_hold then self:SetBeaverHold(nil) end
@@ -382,7 +458,7 @@ local function Busy(inst)
     return not inst:HasTag("idle") or (pc and pc:IsDoingOrWorking())
 end
 
-local function WaitForAction(self, fast, track, delay)
+local function WaitForAction(self, fast, track, delay, target, point)
     self.budget = 0
     local pc = self.inst.components.playercontroller
     local wait_start = track and not fast and pc and not pc.ismastersim and not pc.locomotor
@@ -391,10 +467,13 @@ local function WaitForAction(self, fast, track, delay)
     if delay then Sleep(delay) end
     local start = GetTime()
     local deadline = start + 120
-    local pos
+    local pos, best
     repeat
         Sleep(self.action_delay)
-        if not IsAlive(self) then self.stalled = true return false end
+        if not IsAlive(self) or self.stalled or (self.job_time and not CheckJobPosition(self)) then
+            self.stalled = true
+            return false
+        end
         local moving = Moving(self.inst)
         local busy = Busy(self.inst)
         if not moving and busy then worked = true end
@@ -402,17 +481,29 @@ local function WaitForAction(self, fast, track, delay)
             return true, busy, worked
         end
         if moving then
-            local now = self.inst:GetPosition()
-            if not pos or pos:DistSq(now) > 0.25 then pos, start = now, GetTime() end
+            if target and not IsValidEntity(target) then
+                StopJobMovement(self)
+                return true, busy, worked
+            end
+            if self.job_time and (target or point) then
+                local x, _, z
+                if target then x, _, z = target.Transform:GetWorldPosition() else x, z = point.x, point.z end
+                local dx, dz = x - self.job_x, z - self.job_z
+                local distance = dx * dx + dz * dz
+                if not best or distance < best - 0.25 then best, start = distance, GetTime() end
+            else
+                local now = self.inst:GetPosition()
+                if not pos or pos:DistSq(now) > 0.25 then pos, start = now, GetTime() end
+            end
         end
     until GetTime() - start >= 15 or GetTime() >= deadline
     self.stalled = true
     return false
 end
 
-function ActionQueuer:Wait(action, target)
+function ActionQueuer:Wait(action, target, point)
     local fast = action and CheckAllowedActions("noworkdelay", action, target)
-    local ok, busy, worked = WaitForAction(self, fast, target ~= nil, not fast and self.work_delay)
+    local ok, busy, worked = WaitForAction(self, fast, target ~= nil, not fast and self.work_delay, target, point)
     self.work_seen, self.work_busy = worked, busy
     return ok
 end
@@ -506,7 +597,10 @@ function ActionQueuer:SendAction(act, rightclick, target)
     end
 
     if playercontroller.locomotor then
+        local job = self.action_thread
         act.preview_cb = function()
+            if job and (self.action_thread ~= job or self.stalled or not IsAlive(self)
+                or self.inst.components.playercontroller ~= playercontroller or not CheckJobPosition(self)) then return end
             if rightclick then
                 SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, right_released, nil, nil, act.action.mod_name)
             else
@@ -525,8 +619,13 @@ end
 
 function ActionQueuer:SendActionAndWait(act, rightclick, target)
     if self.stalled or not IsAlive(self) or (target and not IsValidEntity(target)) then return false end
+    if self.job_time and not CheckJobPosition(self) then return false end
+    local point = not target and act:GetActionPoint() or nil
+    self.pending_action = act
     self:SendAction(act, rightclick, target)
-    return self:Wait(act.action, target)
+    local ok = self:Wait(act.action, target, point)
+    if ok then self.pending_action = nil else StopJobMovement(self) end
+    return ok
 end
 
 function ActionQueuer:SetSelectionColor(r, g, b, a)
@@ -618,6 +717,7 @@ local function ScanBox(self, rightclick, final)
 end
 
 function ActionQueuer:SelectionBox(rightclick)
+    self.drag_origin, self.drag_time = self.inst:GetPosition(), GetTime()
     self.start_x, self.start_y = TheSim:GetPosition()
     self.screen_x, self.screen_y = self.start_x, self.start_y
     self.drag_seen, self.pass = {}, 0
@@ -665,7 +765,9 @@ end
 
 function ActionQueuer:CherryPick(rightclick)
     local now, last = GetTime(), self.last_click
-    if last.prefab and now - last.time < self.double_click_speed and last.button == rightclick then
+    if last.prefab and now - last.time < self.double_click_speed and last.button == rightclick
+        and not (last.origin and self.drag_origin and PositionJumped(last.origin.x, last.origin.z, last.time,
+            self.drag_origin.x, self.drag_origin.z, now)) then
         self.last_click = {time = 0}
         local list = TheSim:FindEntities(last.pos.x, 0, last.pos.z, self.double_click_range, nil, unselectable_tags)
         for _, ent in ipairs(list) do
@@ -687,7 +789,7 @@ function ActionQueuer:CherryPick(rightclick)
             local act, button = self:GetAction(ent, rightclick)
             if act then
                 self:ToggleEntitySelection(ent, button)
-                self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action,
+                self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action, origin = self.drag_origin,
                     time = now, stage = MatchStage(ent, act.action), button = rightclick, resolved = button}
                 break
             end
@@ -707,13 +809,28 @@ end
 local function FinishInput(self, rightclick)
     self.selection_thread = nil
     self.drag_seen = nil
-    if IsAlive(self) then self:RunSelection(rightclick) end
+    if IsAlive(self) then
+        local pos = self.inst:GetPosition()
+        local origin = self.drag_origin
+        if origin and PositionJumped(origin.x, origin.z, self.drag_time, pos.x, pos.z, GetTime()) then
+            self.last_click = {time = 0}
+            self:ClearSelectedEntities()
+        else
+            self:RunSelection(rightclick)
+        end
+    end
+    self.drag_origin, self.drag_time = nil, nil
     self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
     self.dragging, self.box_dirty = false, false
 end
 
 function ActionQueuer:OnUp(rightclick)
     if not self.clicked then return end
+    if not IsAlive(self) then
+        self:ClearSelectionThread()
+        self:ClearSelectedEntities()
+        return
+    end
     self.clicked = false
     self.inst.components.playercontroller:ClearActionHold()
     StopThread(self.selection_thread)
@@ -754,7 +871,7 @@ function ActionQueuer:RunSelection(rightclick)
                 local ent = TheInput:GetWorldEntityUnderMouse()
                 if ent and ent:HasTag(easy_stack[active_item.prefab]) then
                     local act = BufferedAction(self.inst, nil, ACTIONS.DEPLOY, active_item, ent:GetPosition())
-                    self:SendAction(act, true)
+                    if ControlsReady(self.inst, self.inst.components.playercontroller) then self:SendAction(act, true) end
                     return
                 end
             end
@@ -821,7 +938,7 @@ function ActionQueuer:RunSelection(rightclick)
             end
             if builder:CanBuildAtPoint(pos, recipe, rotation) then
                 builder:MakeRecipeAtPoint(recipe, pos, rotation, skin)
-                return self:Wait()
+                return self:Wait(nil, nil, pos)
             end
             return true
         end, spacing)
@@ -1409,7 +1526,7 @@ function ActionQueuer:RepeatRecipe(builder, recipe, skin)
             if guard.attempts >= 4 then Sleep(self.work_delay) end
             count = current
         end
-    end)
+    end, true)
 end
 
 function ActionQueuer:StartAutoFisher(target)
@@ -1553,6 +1670,7 @@ end
 function ActionQueuer:ClearSelectionThread()
     StopThread(self.selection_thread)
     self.selection_thread, self.drag_seen = nil, nil
+    self.drag_origin, self.drag_time = nil, nil
     self.TL, self.TR, self.BL, self.BR = nil, nil, nil, nil
     self.clicked, self.dragging, self.box_dirty = false, false, false
     if self.selection_widget then self.selection_widget:Hide() end
@@ -1560,7 +1678,11 @@ end
 
 function ActionQueuer:ClearActionThread()
     if self.action_thread then
-        StopThread(self.action_thread)
+        if not StopThread(self.action_thread) then
+            self.cancel_requested, self.stalled = true, true
+            DebugPrint("Cancel requested inside running job")
+            return
+        end
         self:FinishJob()
     end
 end
