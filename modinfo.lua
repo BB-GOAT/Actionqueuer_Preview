@@ -1,7 +1,7 @@
 local EN = locale ~= "zh" and locale ~= "zhr"
 
 name = "ActionQueue RB3"
-version = "5.2"
+version = "5.3"
 description = ""
 author = "Cutlass"
 

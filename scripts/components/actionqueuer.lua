@@ -192,9 +192,11 @@ end)
 AddActionList("tools", "ATTACK", "CHOP", "DIG", "HAMMER", "MINE", "NET", "SCYTHE", "REMOVELUNARBUILDUP")
 
 AddActionList("autocollect", "CHOP", "DIG", "HAMMER", "HARVEST", "MINE", "PICK", "PICKUP", "RESETMINE", "SCYTHE", "REMOVELUNARBUILDUP")
-AddAction("autocollect", "GIVE", function(target)
+local function IsRepeatGiveTarget(target)
     return target.prefab ~= "mushroom_farm" and target.prefab ~= "moonbase" and not target:HasTag("gemsocket")
-end)
+end
+
+AddAction("autocollect", "GIVE", IsRepeatGiveTarget)
 
 local function CanCollect(target)
     return not ( target:HasTag("INLIMBO") or target:HasTag("NOCLICK") or target:HasTag("irreplaceable") or target:HasTag("knockbackdelayinteraction") or
@@ -461,29 +463,32 @@ end
 local function WaitForAction(self, fast, track, delay, target, point)
     self.budget = 0
     local pc = self.inst.components.playercontroller
-    local wait_start = track and not fast and pc and not pc.ismastersim and not pc.locomotor
-        and GetTime() + 0.5
-    local worked = track and not Moving(self.inst) and Busy(self.inst) or false
+    local wait_until = track and not fast and pc and not pc.ismastersim and not pc.locomotor
+        and (Moving(self.inst) or not Busy(self.inst)) and GetTime() + 0.5
     if delay then Sleep(delay) end
-    local start = GetTime()
-    local deadline = start + 120
-    local pos, best
+    local start, deadline, pos, best
     repeat
         Sleep(self.action_delay)
         if not IsAlive(self) or self.stalled or (self.job_time and not CheckJobPosition(self)) then
             self.stalled = true
             return false
         end
-        local moving = Moving(self.inst)
-        local busy = Busy(self.inst)
-        if not moving and busy then worked = true end
-        if not moving and (fast or not busy) and (worked or not wait_start or GetTime() >= wait_start) then
-            return true, busy, worked
-        end
-        if moving then
+        if not Moving(self.inst) then
+            if fast then return true end
+            if Busy(self.inst) then
+                wait_until = nil
+            elseif not wait_until or GetTime() >= wait_until then
+                return true
+            end
+            start, deadline, pos, best = nil, nil, nil, nil
+        else
+            if not start then
+                start = GetTime()
+                deadline = start + 120
+            end
             if target and not IsValidEntity(target) then
                 StopJobMovement(self)
-                return true, busy, worked
+                return true
             end
             if self.job_time and (target or point) then
                 local x, _, z
@@ -496,16 +501,14 @@ local function WaitForAction(self, fast, track, delay, target, point)
                 if not pos or pos:DistSq(now) > 0.25 then pos, start = now, GetTime() end
             end
         end
-    until GetTime() - start >= 15 or GetTime() >= deadline
+    until start and (GetTime() - start >= 15 or GetTime() >= deadline)
     self.stalled = true
     return false
 end
 
 function ActionQueuer:Wait(action, target, point)
     local fast = action and CheckAllowedActions("noworkdelay", action, target)
-    local ok, busy, worked = WaitForAction(self, fast, target ~= nil, not fast and self.work_delay, target, point)
-    self.work_seen, self.work_busy = worked, busy
-    return ok
+    return WaitForAction(self, fast, target ~= nil, not fast and self.work_delay, target, point)
 end
 
 function ActionQueuer:GetAction(target, rightclick, pos)
@@ -598,9 +601,17 @@ function ActionQueuer:SendAction(act, rightclick, target)
 
     if playercontroller.locomotor then
         local job = self.action_thread
+        local trade = job and act.action == ACTIONS.GIVE and self.entries[target]
+        local serial = trade and (trade.serial or 0) + 1
+        if trade then trade.serial = serial end
         act.preview_cb = function()
             if job and (self.action_thread ~= job or self.stalled or not IsAlive(self)
                 or self.inst.components.playercontroller ~= playercontroller or not CheckJobPosition(self)) then return end
+            if trade then
+                if self.entries[target] ~= trade or trade.serial ~= serial then return end
+                trade.serial = serial + 1
+                if not IsValidEntity(target) or (act.invobject and self:GetActiveItem() ~= act.invobject) then return end
+            end
             if rightclick then
                 SendRPCToServer(RPC.RightClick, act.action.code, pos.x, pos.z, target, act.rotation, right_released, nil, nil, act.action.mod_name)
             else
@@ -694,7 +705,7 @@ local function ScanBox(self, rightclick, final)
                         seen[ent] = marker > 0 and pass or -pass
                     elseif not self:IsSelectedEntity(ent) then
                         local act, button = self:GetAction(ent, rightclick, Point(px, 0, pz))
-                        if act then self:SelectEntity(ent, button, px, pz) end
+                        if act then self:SelectEntity(ent, button, px, pz, act.action) end
                         seen[ent] = act and pass or -pass
                     end
                 end
@@ -778,7 +789,7 @@ function ActionQueuer:CherryPick(rightclick)
                     end
                 elseif ent.prefab == last.prefab or self:CanModCherryPick(ent) then
                     local act, button = self:GetAction(ent, rightclick)
-                    if act and act.action == last.action then self:SelectEntity(ent, button) end
+                    if act and act.action == last.action then self:SelectEntity(ent, button, nil, nil, act.action) end
                 end
             end
         end
@@ -788,7 +799,7 @@ function ActionQueuer:CherryPick(rightclick)
         if IsValidEntity(ent) then
             local act, button = self:GetAction(ent, rightclick)
             if act then
-                self:ToggleEntitySelection(ent, button)
+                self:ToggleEntitySelection(ent, button, act.action)
                 self.last_click = {prefab = ent.prefab, pos = ent:GetPosition(), action = act.action, origin = self.drag_origin,
                     time = now, stage = MatchStage(ent, act.action), button = rightclick, resolved = button}
                 break
@@ -1189,19 +1200,6 @@ function ActionQueuer:AutoCollect(pos, collect_now)
     end
 end
 
-local function Guard()
-    return {time = GetTime(), attempts = 0}
-end
-
-local function Progress(guard, changed, max_attempts, seconds)
-    if changed then
-        guard.time, guard.attempts = GetTime(), 0
-    else
-        guard.attempts = guard.attempts + 1
-    end
-    return guard.attempts < max_attempts and GetTime() - guard.time < seconds
-end
-
 local function Remaining(self, item)
     if self:GetActiveItem() ~= item then return 0 end
     return Stack(item)
@@ -1231,10 +1229,73 @@ local function GetNextAction(self, target, rightclick, first, prefab, tool)
     if act and act.action == first and act:IsValid() then return act, button end
 end
 
+local PORTAL_COOLDOWN = 8
+
+local function RepeatGive(self, target, prefab, portal, entry, first)
+    local pc = self.inst.components.playercontroller
+    local portal_ready = 0
+    local before, pending, refill_until
+    while not self.stalled and IsAlive(self) and self.entries[target] == entry and IsValidEntity(target) do
+        if self.inst.components.playercontroller ~= pc or not CheckJobPosition(self) then return false end
+        local now = self.job_time
+        local item = self:GetActiveItem()
+        local count = item and item:IsValid() and Stack(item) or 0
+        if item and item.prefab ~= prefab then
+            self.stalled = true
+            return false
+        end
+        if before and count < before and (count > 0 or before == 1 or not pending:IsValid()) then
+            if count == 0 then
+                if not self:GetNewActiveItem(prefab) then return true end
+                refill_until = now + 2
+            end
+            if portal then portal_ready = now + PORTAL_COOLDOWN end
+            before, pending = nil, nil
+        end
+        if count == 0 then
+            if before and not refill_until then refill_until = now + 2 end
+            if not refill_until or now >= refill_until then return false end
+        else
+            refill_until = nil
+        end
+        local ready = count > 0 and (not portal or (now >= portal_ready and not target._event_is_busy))
+            and ControlsReady(self.inst, pc) and not Busy(self.inst) and not Moving(self.inst)
+            and not (self.inst.GetBufferedAction and self.inst:GetBufferedAction())
+        local act = ready and (first or self:GetAction(target, false))
+        if act and act.action == ACTIONS.GIVE and act:IsValid()
+            and (not act.target or act.target == target) and (not act.invobject or act.invobject == item) then
+            if not self:SendActionAndWait(act, false, target) then return false end
+            before, pending = count, item
+        else
+            Sleep(self.work_delay)
+        end
+        first = nil
+    end
+    return false
+end
+
 function ActionQueuer:ProcessTarget(target, prefab, pos)
     local rightclick = self.selected_ents[target]
-    local act, button = self:GetAction(target, rightclick, pos)
-    if not act or not act:IsValid() then
+    local entry = self.entries[target]
+    local portal = target.prefab == "monkeyisland_portal" and prefab == "moonstorm_spark"
+    local wrong_item = entry.give and entry.give ~= prefab
+    local act, button
+    if not wrong_item then act, button = self:GetAction(target, rightclick, pos) end
+    local give = act and act.action == ACTIONS.GIVE and not button
+    if prefab and not rightclick and not wrong_item and (entry.give or portal or give)
+        and IsRepeatGiveTarget(target) and not CheckAllowedActions("single", ACTIONS.GIVE, target) then
+        local done = RepeatGive(self, target, prefab, portal, entry, give and act)
+        if self.entries[target] ~= entry then return end
+        self:DeselectEntity(target)
+        if not done then
+            self.failed[target] = true
+        elseif self.auto_collect and not self.stalled and IsAlive(self)
+            and CheckAllowedActions("autocollect", ACTIONS.GIVE, target) then
+            self:AutoCollect(pos, false)
+        end
+        return
+    end
+    if not act or not act:IsValid() or (entry.give and not give) then
         self:DeselectEntity(target)
         self.failed[target] = true
         return
@@ -1245,33 +1306,14 @@ function ActionQueuer:ProcessTarget(target, prefab, pos)
     local single = CheckAllowedActions("single", kind, target)
     local confirm = (name == "compostingbin" and kind == ACTIONS.ADDCOMPOSTABLE)
         or (name == "mushroom_farm" and kind == ACTIONS.GIVE)
-    local guard = Guard()
     local failed = false
-    local working = false
-    local last_change = GetTime()
     while act and self:IsSelectedEntity(target) and IsValidEntity(target) and not self.stalled do
-        local item = self:GetActiveItem()
-        local before = Stack(item)
-        local start = self.inst:GetPosition()
+        local item = confirm and self:GetActiveItem()
+        local before = item and Stack(item)
         if not self:SendActionAndWait(act, button, target) then failed = true break end
         if single or not IsValidEntity(target) then break end
-        if confirm and item and not ConfirmConsumption(self, item, before) then failed = true break end
-        local busy = self.work_busy
-        local completed = (working or self.work_seen) and not busy
-        local changed = completed or item ~= self:GetActiveItem() or Remaining(self, item) ~= before
-            or start:DistSq(self.inst:GetPosition()) > 0.04
-        if changed then last_change = GetTime() end
-        changed = changed or (busy and not working)
-        working = busy
-        if not changed and not busy and guard.attempts >= 3 and not tool then
-            Sleep(math.min(guard.attempts, 8) * FRAMES)
-        end
+        if item and not ConfirmConsumption(self, item, before) then failed = true break end
         act, button = GetNextAction(self, target, rightclick, kind, prefab, tool)
-        if act and (GetTime() - last_change >= (tool and 45 or 25)
-            or not Progress(guard, changed, tool and 90 or 16, tool and 18 or 6)) then
-            failed = true
-            break
-        end
     end
     self:DeselectEntity(target)
     if failed or kind == ACTIONS.PICKUP then self.failed[target] = true end
@@ -1491,40 +1533,18 @@ function ActionQueuer:WaterTile(pos, item)
     end
     if not Moisture(overlay) then return end
     return self:BeginJob(function()
-        local guard = Guard()
-        while IsAlive(self) do
-            local before = Moisture(overlay)
-            if not before or before >= 0.9 or not self:WaterAtPoint(pos, item, true) then break end
-            local after = Moisture(overlay)
-            if not after or not Progress(guard, after > before + 0.001, 3, 8) then break end
+        while IsAlive(self) and item:IsValid() and not item:HasTag("usesdepleted") do
+            local moisture = Moisture(overlay)
+            if not moisture or moisture >= 0.9 or not self:WaterAtPoint(pos, item, true) then break end
         end
     end)
 end
 
-local function IngredientCount(inv, recipe)
-    local count = 0
-    if inv.Has then
-        for _, ingredient in ipairs(recipe.ingredients or {}) do
-            local _, amount = inv:Has(ingredient.type, 1, true)
-            if type(amount) == "number" then count = count + amount end
-        end
-    end
-    return count
-end
-
 function ActionQueuer:RepeatRecipe(builder, recipe, skin)
     return self:BeginJob(function()
-        local guard = Guard()
-        local inv = self.inst.replica.inventory
-        local count = IngredientCount(inv, recipe)
         while IsAlive(self) and builder:CanBuild(recipe.name) do
             builder:MakeRecipeFromMenu(recipe, skin)
-            local ok, _, worked = WaitForAction(self, false, true)
-            if not ok then break end
-            local current = IngredientCount(inv, recipe)
-            if not Progress(guard, current ~= count or worked, 24, 8) then break end
-            if guard.attempts >= 4 then Sleep(self.work_delay) end
-            count = current
+            if not WaitForAction(self, false, true) then break end
         end
     end, true)
 end
@@ -1614,9 +1634,13 @@ function ActionQueuer:IsSelectedEntity(ent)
     return self.selected_ents[ent] ~= nil
 end
 
-function ActionQueuer:SelectEntity(ent, rightclick, x, z)
+function ActionQueuer:SelectEntity(ent, rightclick, x, z, action)
     if self:IsSelectedEntity(ent) or not IsValidEntity(ent) then return end
     local entry = {}
+    if action == ACTIONS.GIVE and not rightclick then
+        local item = self:GetActiveItem()
+        entry.give = item and item.prefab
+    end
     self.selected_ents[ent] = rightclick == true
     self.entries[ent] = entry
     Track(self, ent, entry, x, z)
@@ -1653,11 +1677,11 @@ function ActionQueuer:DeselectEntity(ent)
     end
 end
 
-function ActionQueuer:ToggleEntitySelection(ent, rightclick)
+function ActionQueuer:ToggleEntitySelection(ent, rightclick, action)
     if self:IsSelectedEntity(ent) then
         self:DeselectEntity(ent)
     else
-        self:SelectEntity(ent, rightclick)
+        self:SelectEntity(ent, rightclick, nil, nil, action)
     end
 end
 
